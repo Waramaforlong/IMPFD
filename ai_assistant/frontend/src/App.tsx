@@ -1,0 +1,19 @@
+import { Routes, Route } from 'react-router-dom'
+import AppLayout from './components/layout/AppLayout'
+import ChatPage from './pages/ChatPage'
+import DashboardPage from './pages/DashboardPage'
+import ResultsPage from './pages/ResultsPage'
+import SettingsPage from './pages/SettingsPage'
+
+export default function App() {
+  return (
+    <Routes>
+      <Route element={<AppLayout />}>
+        <Route path="/" element={<ChatPage />} />
+        <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/results/:jobId?" element={<ResultsPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+      </Route>
+    </Routes>
+  )
+}

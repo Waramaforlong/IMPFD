@@ -1,0 +1,110 @@
+version: "3.8"
+
+services:
+  # ── Ollama LLM server ───────────────────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # ── Redis (task queue + cache) ──────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ── FastAPI backend ─────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount the workflow code (read-only)
+      - ../src/impfd/_scripts:/app/workflow:ro
+      # Runtime workspace
+      - ../ai_assistant_workspace:/app/workspace
+    environment:      - OLLAMA_HOST=ollama
+      - OLLAMA_PORT=11434
+      - OLLAMA_MODEL=qwen2.5:14b
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - DATABASE_URL=sqlite+aiosqlite:////app/workspace/data.db
+      - WORKFLOW_ROOT=/app/workflow
+      - WORKSPACE_DIR=/app/workspace
+      - CORS_ORIGINS=["*"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+
+  # ── Celery worker (async pipeline execution) ────────────────────────────
+  celery_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    volumes:
+      - ../src/impfd/_scripts:/app/workflow:ro
+      - ../ai_assistant_workspace:/app/workspace
+    environment:
+      - OLLAMA_HOST=ollama
+      - OLLAMA_PORT=11434
+      - OLLAMA_MODEL=qwen2.5:14b
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - DATABASE_URL=sqlite+aiosqlite:////app/workspace/data.db
+      - WORKFLOW_ROOT=/app/workflow
+      - WORKSPACE_DIR=/app/workspace
+    command: celery -A app.celery_app worker --loglevel=info --concurrency=2
+    depends_on:
+      - redis
+      - backend
+    restart: unless-stopped
+
+  # ── React frontend (dev server — for production, build and serve via nginx) ──
+  frontend:
+    build:
+      context: ./frontend      dockerfile: Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # ── Nginx reverse proxy (single access point) ───────────────────────────
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+      - frontend
+    restart: unless-stopped
+
+volumes:
+  ollama_data:
+  redis_data:
