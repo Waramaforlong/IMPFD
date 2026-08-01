@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+dist/
+build/
+
+# R
+.Rproj.user/
+.Rhistory
+.RData
+.Renviron
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data
+*.fastq.gz
+*.fq.gz
+*.bam
+*.bai
+*.mzML
+*.wiff
+
+# Results
+results_*/
+*.log
+
+# Environment
+.env
+.env.local
+.venv/
+venv/
