@@ -42,7 +42,8 @@ theme_coastal <- function(base_size = 11) {
   )
 }
 
-# ── Configuration ─────────────────────────────────────────────────────────────args <- commandArgs(trailingOnly = TRUE)
+# ── Configuration ─────────────────────────────────────────────────────────────
+args <- commandArgs(trailingOnly = TRUE)
 pos_ft   <- if (length(args) >= 1) args[1] else "results_metabolome_v3/metab_results/pos/features/feature_table_raw.csv"
 neg_ft   <- if (length(args) >= 2) args[2] else "results_metabolome_v3/metab_results/neg/features/feature_table_raw.csv"
 pos_ann  <- if (length(args) >= 3) args[3] else "results_metabolome_v3/metab_results/pos/identification/metabolite_annotations.csv"
@@ -87,6 +88,7 @@ cat(sprintf("Common samples: %d\n", length(common)))
 pos_sub <- pos[, c("feature_id","mz","rt","ion_mode", common)]
 neg_sub <- neg[, c("feature_id","mz","rt","ion_mode", common)]
 merged <- rbind(pos_sub, neg_sub)
+
 # Merge annotations
 all_ann <- rbind(pos_a[, c("feature_id","matched_name","matched_formula",
                             "inchikey","metabolite_class","identification_level")],
@@ -130,7 +132,8 @@ ve <- summary(pca)$importance[2,] * 100
 
 pca_df <- data.frame(PC1=pca$x[,1], PC2=pca$x[,2],
                      PC3=if(ncol(pca$x)>=3) pca$x[,3] else 0,
-                     sample_id=colnames(log2_f),                     group=meta$group[match(colnames(log2_f), meta$sample_id)])
+                     sample_id=colnames(log2_f),
+                     group=meta$group[match(colnames(log2_f), meta$sample_id)])
 
 # PC1×PC2
 p1 <- ggplot(pca_df, aes(PC1, PC2, fill=group)) +
@@ -174,7 +177,8 @@ cat("\n=== 2. OPLS-DA (pairwise) ===\n")
 comps <- combn(uniq_groups, 2, simplify=FALSE)
 opl_summary <- data.frame()
 
-for (comp in comps) {  cn <- paste0(comp[1],"_vs_",comp[2])
+for (comp in comps) {
+  cn <- paste0(comp[1],"_vs_",comp[2])
   s1 <- meta$sample_id[meta$group==comp[1]]
   s2 <- meta$sample_id[meta$group==comp[2]]
   if (length(s1)<2 || length(s2)<2) next
@@ -218,7 +222,8 @@ for (comp in comps) {  cn <- paste0(comp[1],"_vs_",comp[2])
 
   opl_summary <- rbind(opl_summary, data.frame(
     Comparison=cn, R2X=opl@modelDF$R2X[1], R2Y=opl@modelDF$R2Y[1],
-    Q2=opl@modelDF$Q2[1], stringsAsFactors=FALSE))  cat(sprintf("  %s: R2X=%.3f R2Y=%.3f Q2=%.3f\n", cn,
+    Q2=opl@modelDF$Q2[1], stringsAsFactors=FALSE))
+  cat(sprintf("  %s: R2X=%.3f R2Y=%.3f Q2=%.3f\n", cn,
               opl@modelDF$R2X[1], opl@modelDF$R2Y[1], opl@modelDF$Q2[1]))
 }
 write.csv(opl_summary, file.path(tbl_dir,"OPLSDA_summary.csv"), row.names=FALSE)
@@ -262,7 +267,8 @@ p_volc <- ggplot(diff_df, aes(log2FC, neg_log10_p)) +
   geom_vline(xintercept=c(-1,1), linetype="dashed", colour="grey60", linewidth=0.4) +
   geom_text_repel(data=subset(diff_df, significant & neg_log10_p>3),
                   aes(label=matched_name), size=2.0, max.overlaps=20, colour="grey30") +
-  scale_colour_manual(values=c("Up"=coastal_pal[5], "Down"=coastal_pal[1], "NS"="grey75")) +  labs(x="log2 Fold Change", y="-log10(p-value)",
+  scale_colour_manual(values=c("Up"=coastal_pal[5], "Down"=coastal_pal[1], "NS"="grey75")) +
+  labs(x="log2 Fold Change", y="-log10(p-value)",
        title=sprintf("Volcano Plot: %s vs %s", trt_grp, ref_grp),
        subtitle=sprintf("%d up · %d down  (|log2FC|>1, FDR<0.05)", n_up, n_dn)) +
   theme_coastal() + theme(legend.position="none")
@@ -306,7 +312,8 @@ inchikeys <- unique(na.omit(sig_features$inchikey[nchar(sig_features$inchikey)>5
 
 # Try KEGG compound mapping via InChIKey
 kegg_cpds <- character()
-if (length(inchikeys) > 0) {  # Map InChIKeys to KEGG compound IDs
+if (length(inchikeys) > 0) {
+  # Map InChIKeys to KEGG compound IDs
   for (ik in head(inchikeys, 200)) {  # Limit API calls
     tryCatch({
       res <- keggFind("compound", ik)
@@ -350,7 +357,8 @@ if (has_enrichment && length(kegg_cpds) >= 3) {
       count(metabolite_class, sort=TRUE)
 
     if (nrow(class_df) > 0) {
-      p_cls <- ggplot(head(class_df, 15), aes(x=n, y=reorder(metabolite_class, n))) +        geom_col(fill=coastal_pal[1], width=0.7, alpha=0.85) +
+      p_cls <- ggplot(head(class_df, 15), aes(x=n, y=reorder(metabolite_class, n))) +
+        geom_col(fill=coastal_pal[1], width=0.7, alpha=0.85) +
         labs(x="Number of significant features", y="",
              title="Metabolite Class Distribution — Significant Features",
              subtitle=sprintf("%s vs %s", trt_grp, ref_grp)) +
@@ -394,6 +402,7 @@ set.seed(42)
 train_idx <- createDataPartition(ml_df$Stage, p=0.7, list=FALSE)
 train_df <- ml_df[train_idx, ]
 test_df  <- ml_df[-train_idx, ]
+
 # ---- Random Forest ----
 cat("  Training Random Forest...\n")
 rf_model <- tryCatch({
@@ -438,7 +447,8 @@ if (!is.null(rf_model)) {
     g <- uniq_groups[i]
     actual <- as.numeric(test_df$Stage == g)
     roc_obj <- roc(actual, rf_probs[, g], levels=c(0,1), direction="<")
-    if (i == 1) {      plot(roc_obj, col=roc_cols[i], lwd=2, main="RF ROC Curves (One-vs-All)")
+    if (i == 1) {
+      plot(roc_obj, col=roc_cols[i], lwd=2, main="RF ROC Curves (One-vs-All)")
     } else {
       plot(roc_obj, col=roc_cols[i], lwd=2, add=TRUE)
     }
@@ -482,7 +492,8 @@ cat("========================================\n")
 cat(sprintf("  Output: %s\n", out_dir))
 cat(sprintf("  Figures: %d PDFs\n", length(list.files(fig_dir, pattern="\\.pdf$"))))
 cat(sprintf("  Tables:  %d CSVs\n", length(list.files(tbl_dir, pattern="\\.csv$"))))
-cat(sprintf("  ML:      %d files\n", length(list.files(ml_dir))))cat("\n=== Generated files ===\n")
+cat(sprintf("  ML:      %d files\n", length(list.files(ml_dir))))
+cat("\n=== Generated files ===\n")
 for (f in sort(c(list.files(fig_dir, full.names=TRUE),
                  list.files(tbl_dir, full.names=TRUE),
                  list.files(ml_dir, full.names=TRUE)))) {

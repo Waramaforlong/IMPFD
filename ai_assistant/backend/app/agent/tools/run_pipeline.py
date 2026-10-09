@@ -42,7 +42,8 @@ def run_pipeline(
     validation: ValidateResult = pi.validate_parameters(modules, parameters)
     if not validation.valid:
         return (
-            "❌ 参数验证失败 / Parameter validation failed:\n"            + "\n".join(f"  • {e}" for e in validation.errors)
+            "❌ 参数验证失败 / Parameter validation failed:\n"
+            + "\n".join(f"  • {e}" for e in validation.errors)
         )
 
     # Show warnings
@@ -86,7 +87,8 @@ def run_pipeline(
         "comparative-integ": "比较整合 / Comparative Integration",
         "spatial-trans": "空间转录组 / Spatial Transcriptomics",
         "epitrans": "表观转录组 / Epitranscriptomics",
-        "proteome": "蛋白质组 / Proteomics",        "integration-3d": "三维多组学交联 / 3D Integration",
+        "proteome": "蛋白质组 / Proteomics",
+        "integration-3d": "三维多组学交联 / 3D Integration",
         "comparative-association": "比较组学关联 / Comparative Association",
     }
     module_list = "\n".join(
@@ -108,7 +110,7 @@ def run_pipeline(
 
 {warning_text}
 💡 分析完成后，你可以用自然语言查询结果，例如：
-   - "基因 BxCPR1 的表达量如何？"
-   - "有哪些差异代谢物？"
-   - "展示 PCA 图"
+   - "列出这次分析的结果文件"
+   - "读取差异代谢物表格的内容"
+   - "有哪些结果文件？"
 """

@@ -86,7 +86,8 @@ AI 会自动：
 |------|------|------|
 | Nginx | 8080 | 反向代理, 统一入口 |
 | FastAPI | 8000 | REST API + WebSocket |
-| Ollama | 11434 | LLM 推理服务 || Redis | 6379 | Celery 任务队列 |
+| Ollama | 11434 | LLM 推理服务 |
+| Redis | 6379 | Celery 任务队列 |
 | Celery Worker | — | 异步执行分析管道 |
 | React Frontend | 3000 | Web 界面 |
 
@@ -95,13 +96,17 @@ AI 会自动：
 | 中文 | English |
 |------|---------|
 | 运行转录组分析 | Run transcriptome analysis |
-| 帮我看基因 BxCPR1 的表达量 | Show expression of gene BxCPR1 |
+| 列出任务的结果文件清单 | List the result files of a job |
+| 读取结果文件内容（如差异表达表前几行） | Read a result file (e.g. top rows of a DE table) |
 | 列出可用模块 | List available modules |
 | 查看任务状态 | Check job status |
 | 做代谢组差异分析 | Run differential metabolomics |
 | 整合转录组和代谢组结果 | Integrate transcriptome and metabolome |
-| 展示 PCA 图 | Show PCA plot |
 | KEGG 通路富集分析 | KEGG pathway enrichment |
+
+> 说明：助手回答涉及具体数值时，会先列出结果文件清单（query_results），
+> 再用 get_file_content 读取文件真实内容后作答；无法取得数据时会如实说明，
+> 不会凭记忆给出数值。
 
 ## 管理命令
 
@@ -130,7 +135,8 @@ docker-compose down -v
 在设置页面或 `.env` 中修改 `OLLAMA_MODEL`:
 
 | 模型 | 大小 | GPU 显存 | 适用场景 |
-|------|------|---------|---------|| qwen2.5:14b | 8.5 GB | 10 GB | **推荐** — 中英文最佳 |
+|------|------|---------|---------|
+| qwen2.5:14b | 8.5 GB | 10 GB | **推荐** — 中英文最佳 |
 | qwen2.5:7b | 4.4 GB | 6 GB | 资源受限 |
 | llama3.1:8b | 4.7 GB | 6 GB | 英文为主 |
 | deepseek-coder-v2:16b | 9.5 GB | 12 GB | 代码+分析 |
@@ -174,7 +180,8 @@ ai_assistant/
 │   ├── package.json
 │   └── src/
 └── nginx/                   # Nginx 配置
-    ├── Dockerfile    └── nginx.conf
+    ├── Dockerfile
+    └── nginx.conf
 ```
 
 ## 注意事项

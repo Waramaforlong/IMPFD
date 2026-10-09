@@ -42,6 +42,7 @@ app.add_middleware(
 # REST API
 app.include_router(api_router)
 
+
 # ── WebSocket endpoint ─────────────────────────────────────────────────────
 
 @app.websocket("/api/v1/ws/jobs/{job_id}")
@@ -86,7 +87,8 @@ async def system_status():
     }
 
 
-@app.get("/api/v1/system/models")async def list_models():
+@app.get("/api/v1/system/models")
+async def list_models():
     """List available Ollama models."""
     from app.agent.llm_client import OllamaClient
 

@@ -22,12 +22,18 @@ SCRIPT_DIR <- dirname(normalizePath(sub("--file=", "",
   grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE))))
 if (SCRIPT_DIR == "" || is.na(SCRIPT_DIR)) SCRIPT_DIR <- "."
 WF_ROOT <- dirname(dirname(SCRIPT_DIR))
-scripts_dir_env <- Sys.getenv("IMPFD_SCRIPTS_DIR", unset = "")
-if (scripts_dir_env != "") {
-  source(file.path(scripts_dir_env, "color_palettes.R"))
-} else {
-  source(file.path(WF_ROOT, "scripts", "color_palettes.R"))
-}
+# Locate color_palettes.R across both deployment layouts
+#   <root>/scripts/engines/...   (unified_omics_workflow)
+#   <root>/_scripts/engines/...  (installed package)
+.pal_candidates <- c(
+  file.path(WF_ROOT, "scripts", "color_palettes.R"),
+  file.path(SCRIPT_DIR, "color_palettes.R"),
+  file.path(dirname(SCRIPT_DIR), "color_palettes.R"),
+  file.path(WF_ROOT, "color_palettes.R")
+)
+.pal_file <- .pal_candidates[file.exists(.pal_candidates)][1]
+if (is.na(.pal_file)) stop("找不到 color_palettes.R (searched: ", paste(.pal_candidates, collapse = ", "), ")")
+source(.pal_file)
 
 # ── Parse args ─────────────────────────────────────────────────────────────
 args <- commandArgs(trailingOnly = TRUE)
@@ -48,6 +54,7 @@ FAMILY_EXPR_CSV <- parse_arg(args, "--family-expr", "")
 OUTPUT_DIR      <- parse_arg(args, "--output", "./pathway_figures")
 PALETTE         <- parse_arg(args, "--palette", "nature")
 THREADS         <- as.integer(parse_arg(args, "--threads", "4"))
+
 dir.create(OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
 fig_dir  <- file.path(OUTPUT_DIR, "figures")
 dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
@@ -91,7 +98,8 @@ PATHWAYS <- list(
            metabolites = c("acetyl-CoA","HMG-CoA","mevalonate"),
            met_keywords = c("CoA","mevalonate","HMG")),
       list(step = "S2", cn = "甲羟戊酸→IPP/DMAPP", en = "MVA→IPP",
-           enzymes = c("MVK","PMK","MVD","IDI"),           metabolites = c("mevalonate","IPP","DMAPP"),
+           enzymes = c("MVK","PMK","MVD","IDI"),
+           metabolites = c("mevalonate","IPP","DMAPP"),
            met_keywords = c("mevalonate","IPP","pyrophosphate")),
       list(step = "S3", cn = "IPP→GPP (C10)", en = "IPP→GPP",
            enzymes = c("GPPS","GPS"),
@@ -135,7 +143,8 @@ PATHWAYS <- list(
            met_keywords = c("ATP","phosphate")),
       list(step = "S4", cn = "MAPK→转录因子激活", en = "MAPK→TF",
            enzymes = c("STE12","TEC1","DIG1","DIG2"),
-           metabolites = c("Ste12-P","DNA"),           met_keywords = c("phosphate","DNA")),
+           metabolites = c("Ste12-P","DNA"),
+           met_keywords = c("phosphate","DNA")),
       list(step = "S5", cn = "转录因子→靶基因表达", en = "TF→Targets",
            enzymes = c("FUS1","AGA1","FIG1","FAR1"),
            metabolites = c("mRNA","protein"),
@@ -179,7 +188,8 @@ match_genes_to_step <- function(enzyme_names, gene_expr, family_map = NULL) {
   matched <- character(0)
   for (enz in enzyme_names) {
     enz_l <- tolower(enz)
-    # Try exact match    hits <- grep(enz_l, tolower(rownames(gene_expr)), value = TRUE)
+    # Try exact match
+    hits <- grep(enz_l, tolower(rownames(gene_expr)), value = TRUE)
     if (length(hits) == 0 && !is.null(family_map)) {
       # Try family match
       fam_hits <- grep(enz_l, tolower(names(family_map)), value = TRUE)
@@ -223,6 +233,7 @@ for (pw_key in names(PATHWAYS)) {
   # ── Build figure layout using patchwork ──
   pdf(file.path(fig_dir, paste0("Pathway_", pw_key, ".pdf")),
       width = 20, height = max(10, n_steps * 3))
+
   # Create a list of grobs for each step
   step_grobs <- list()
 
@@ -267,7 +278,8 @@ for (pw_key in names(PATHWAYS)) {
     }
 
     # ═══ Panel C: Metabolite abundance heatmap ═══
-    g_metab <- NULL    if (length(sd$mets) > 0) {
+    g_metab <- NULL
+    if (length(sd$mets) > 0) {
       met_sub <- meta_abund[sd$mets, , drop = FALSE]
       met_z <- t(scale(t(as.matrix(met_sub))))
       met_z[is.na(met_z)] <- 0
@@ -311,6 +323,7 @@ for (pw_key in names(PATHWAYS)) {
       Activity = stage_means,
       stringsAsFactors = FALSE
     )
+
     g_bar <- ggplot(stage_df, aes(x = Stage, y = Activity, fill = Stage)) +
       geom_col(width = 0.6, alpha = 0.85) +
       scale_fill_manual(values = pal[1:n_stages]) +
@@ -355,7 +368,8 @@ for (pw_key in names(PATHWAYS)) {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
-# SUMMARY FIGURE: Pathway cascade overview# ═══════════════════════════════════════════════════════════════════════════
+# SUMMARY FIGURE: Pathway cascade overview
+# ═══════════════════════════════════════════════════════════════════════════
 
 message("\nGenerating cascade overview...")
 
@@ -399,6 +413,7 @@ p_cascade <- ggplot(pw_activity, aes(x = Stage, y = Activity_z,
         legend.text = element_text(size = 8),
         plot.title = element_text(size = 15, face = "bold", colour = pal[1]),
         plot.subtitle = element_text(size = 10, colour = "grey40"))
+
 ggsave(file.path(fig_dir, "Pathway_Cascade_Overview.pdf"),
        p_cascade, width = 12, height = 7, device = "pdf")
 

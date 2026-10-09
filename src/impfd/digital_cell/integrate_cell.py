@@ -42,7 +42,8 @@ for name, path in sources.items():
 print(f"  Total source: {total_src_nodes:,} nodes, {total_src_edges:,} edges")
 
 # ── Create unified database ──
-unified_path = f"{DC_DIR}/basidiomycota_virtual_cell.db"if os.path.exists(unified_path): os.remove(unified_path)
+unified_path = f"{DC_DIR}/basidiomycota_virtual_cell.db"
+if os.path.exists(unified_path): os.remove(unified_path)
 udb = sqlite3.connect(unified_path)
 udb.execute("PRAGMA journal_mode=WAL")
 udb.execute("PRAGMA synchronous=OFF")
@@ -80,13 +81,18 @@ for src_name, src_path in sources.items():
             props = row[5] if has_props and len(row) > 5 and row[5] else "{}"
 
             try:
-                udb.execute("INSERT OR IGNORE INTO nodes VALUES(?,?,?,?,?,?,?)",
+                cur = udb.execute("INSERT OR IGNORE INTO nodes VALUES(?,?,?,?,?,?,?)",
                             (nid, ntype, str(label)[:400], str(species)[:200],
                              str(category)[:200], str(props)[:1000], src_name))
-                node_count += 1
+                # Count only rows actually inserted: INSERT OR IGNORE silently
+                # skips duplicates (e.g. the same node id from several source
+                # DBs), and those must not be reported as added rows.
+                if cur.rowcount and cur.rowcount > 0:
+                    node_count += cur.rowcount
             except:
                 pass
         total_nodes += node_count
+
         # Copy edges
         edge_count = 0
         edge_cols = [c[1] for c in sdb.execute("PRAGMA table_info(edges)").fetchall()]
@@ -96,9 +102,10 @@ for src_name, src_path in sources.items():
             props = row[4] if len(row) > 4 and row[4] else "{}"
 
             try:
-                udb.execute("INSERT OR IGNORE INTO edges(source_id,target_id,rel_type,properties,source) VALUES(?,?,?,?,?)",
+                cur = udb.execute("INSERT OR IGNORE INTO edges(source_id,target_id,rel_type,properties,source) VALUES(?,?,?,?,?)",
                             (src_id, tgt_id, rel, str(props)[:500], src_name))
-                edge_count += 1
+                if cur.rowcount and cur.rowcount > 0:
+                    edge_count += cur.rowcount
             except:
                 pass
         total_edges += edge_count
@@ -130,9 +137,11 @@ for gid, gname in lit_genes:
     gname_lower = gname.lower()
     if gname_lower in prot_genes:
         pid = prot_genes[gname_lower]
-        try:            udb.execute("INSERT OR IGNORE INTO edges(source_id,target_id,rel_type,properties,source) VALUES(?,?,?,?,?)",
+        try:
+            cur = udb.execute("INSERT OR IGNORE INTO edges(source_id,target_id,rel_type,properties,source) VALUES(?,?,?,?,?)",
                         (gid, pid, 'MATCHES_PROTEIN', '{"method":"gene_name_match"}', 'Integration'))
-            linked += 1
+            if cur.rowcount and cur.rowcount > 0:
+                linked += cur.rowcount
         except: pass
 
 udb.commit()

@@ -42,7 +42,8 @@ CONFIG_FILE_DEFAULT="$WF_ROOT/config/workflow.config"
 # ─────────────────────────────────────────────────────────────────────────────
 # Colours / logging
 # ─────────────────────────────────────────────────────────────────────────────
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
+BLUE='\033[0;34m'; CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
 log_info()  { echo -e "${GREEN}[INFO]${NC}  $(date '+%F %T')  $*"; }
 log_warn()  { echo -e "${YELLOW}[WARN]${NC}  $(date '+%F %T')  $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $(date '+%F %T')  $*" >&2; exit 1; }
@@ -86,7 +87,8 @@ NQ_REF="${NQ_REF:-}"                      # nine-quadrant reference group (auto 
 NQ_TREAT="${NQ_TREAT:-}"                  # nine-quadrant treatment group (auto if empty)
 
 # ── Comparative / multi-species inputs ─────────────────────────────────────
-SPECIES_CONFIG="${SPECIES_CONFIG:-}"          # multi-species config CSVSPECIES_TREE="${SPECIES_TREE:-}"              # Newick species tree for phylo-aware analysis
+SPECIES_CONFIG="${SPECIES_CONFIG:-}"          # multi-species config CSV
+SPECIES_TREE="${SPECIES_TREE:-}"              # Newick species tree for phylo-aware analysis
 FEATURE_MERGE_MODE="${FEATURE_MERGE_MODE:-union}"  # union | intersection | ref-guided
 REFERENCE_SPECIES="${REFERENCE_SPECIES:-}"    # ref species for ref-guided merge
 BATCH_CORRECTION="${BATCH_CORRECTION:-combat}" # combat | none
@@ -101,6 +103,29 @@ EPITRANS_PEAK_FDR="${EPITRANS_PEAK_FDR:-0.05}"  # peak calling FDR
 # ── Comparative association params ────────────────────────────────────────────
 COMPARATIVE_ASSOC_MODE="${COMPARATIVE_ASSOC_MODE:-cross-species}"  # cross-species | cross-condition
 CONDITION_CONFIG="${CONDITION_CONFIG:-}"           # condition config CSV for cross-condition mode
+# ── Proteomics inputs ─────────────────────────────────────────────────────────
+PROTEOME_INPUT="${PROTEOME_INPUT:-}"               # proteinGroups.txt / generic matrix
+PROTEOME_DESIGN="${PROTEOME_DESIGN:-}"             # experimental design CSV (sample,group)
+PROTEOME_SPECIES="${PROTEOME_SPECIES:-fungus}"     # species name for annotation
+PROTEOME_PTM="${PROTEOME_PTM:-none}"               # PTM analysis: phospho|acetyl|ubiquitin|none
+# ── 3D Integration inputs ─────────────────────────────────────────────────────
+INTEG3D_GENE="${INTEG3D_GENE:-}"                   # gene matrix for 3D integration
+INTEG3D_METAB="${INTEG3D_METAB:-}"                 # metabolite matrix for 3D integration
+INTEG3D_PROTEIN="${INTEG3D_PROTEIN:-}"             # protein matrix for 3D integration
+INTEG3D_TIMEPOINTS="${INTEG3D_TIMEPOINTS:-}"       # comma-separated time points (A,B,C,D,E)
+INTEG3D_COR_THRESH="${INTEG3D_COR_THRESH:-0.6}"   # correlation threshold
+# ── Comparative association inputs ────────────────────────────────────────────
+COMPARATIVE_ASSOC_GENE="${COMPARATIVE_ASSOC_GENE:-}"     # per-species gene matrices dir
+COMPARATIVE_ASSOC_METAB="${COMPARATIVE_ASSOC_METAB:-}"   # per-species metab matrices dir
+COMPARATIVE_ASSOC_PROTEIN="${COMPARATIVE_ASSOC_PROTEIN:-}" # per-species protein matrices dir
+COMPARATIVE_ASSOC_ORTHO="${COMPARATIVE_ASSOC_ORTHO:-}"   # OrthoFinder orthogroups TSV
+PATHWAY_ANNOT="${PATHWAY_ANNOT:-}"                       # pathway<TAB>gene annotation for real phyper enrichment
+# ── Integrity switch ─────────────────────────────────────────────────────────
+# Engines hard-fail on missing real input. Setting ALLOW_SYNTHETIC=1 lets them
+# fall back to simulated demo data — the resulting output MUST NOT be used for
+# scientific interpretation. It is forwarded to every engine below.
+ALLOW_SYNTHETIC="${ALLOW_SYNTHETIC:-0}"
+export ALLOW_SYNTHETIC
 # ── Shared params (forwarded to engines that accept them) ────────────────────
 THREADS="${THREADS:-8}"
 PADJ_CUTOFF="${PADJ_CUTOFF:-0.05}"
@@ -131,6 +156,7 @@ Module selection:
                           CAZymes,TFs,transporters,kinases,CYP450,BGCs,
                           HSPs,mating,ubiquitin,epigenetic,proteases,signal
   --species-config <csv>   Multi-species config table (for comparative mode)
+
 Transcriptome inputs (choose ONE source):
   --rna-seq-dir <dir>     Directory of paired-end FASTQ files (runs full
                           upstream RNA-seq + downstream analysis).
@@ -174,7 +200,8 @@ Epitranscriptomics inputs (MeRIP-seq / m6A-seq):
   --epitrans-peak-fdr <f>  Peak calling FDR cutoff (default: 0.05).
 
 
-Proteomics inputs (MaxQuant / FragPipe / DIA-NN / generic CSV):  --proteome-input <file>  Protein expression matrix or MaxQuant proteinGroups.txt.
+Proteomics inputs (MaxQuant / FragPipe / DIA-NN / generic CSV):
+  --proteome-input <file>  Protein expression matrix or MaxQuant proteinGroups.txt.
   --proteome-design <csv>  Experimental design CSV (sample,group columns).
   --proteome-species <s>   Species name for annotation (default: fungus).
   --proteome-ptm <list>    PTM analysis: phospho, acetyl, ubiquitin, none (default: none).
@@ -218,7 +245,8 @@ parse_args() {
     case "$1" in
       --modules)             MODULES="$2";               shift 2 ;;
       --output)              OUTPUT_ROOT="$2";           shift 2 ;;
-      --rna-seq-dir)         RNA_SEQ_DIR="$2";           shift 2 ;;      --ref-dir)             REF_DIR="$2";               shift 2 ;;
+      --rna-seq-dir)         RNA_SEQ_DIR="$2";           shift 2 ;;
+      --ref-dir)             REF_DIR="$2";               shift 2 ;;
       --gene-matrix)         GENE_MATRIX="$2";           shift 2 ;;
       --transcriptome-steps) TRANSCRIPTOME_STEPS="$2";  shift 2 ;;
       --transcriptome-mode)  TRANSCRIPTOME_MODE="$2";   shift 2 ;;
@@ -262,7 +290,8 @@ parse_args() {
       --condition-config)    CONDITION_CONFIG="$2";         shift 2 ;;
       --dry-run)             DRY_RUN=1;                  shift ;;
       -h|--help)             usage; exit 0 ;;
-      *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;    esac
+      *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
   done
 }
 
@@ -306,7 +335,8 @@ auto_detect_modules() {
   fi
   if [[ -n "${SPECIES_CONFIG:-}" ]]; then
     mods="${mods},comparative-trans"
-    mods="${mods},comparative-metab"  fi
+    mods="${mods},comparative-metab"
+  fi
   # Integration: needs at least one omics source
   if [[ -n "$mods" ]]; then
     mods="${mods},integration"
@@ -350,7 +380,8 @@ detect_metabolome() {
     local sankey_tmp="$METAB_OUT_DIR/sankey_inchikeys_auto.txt"
     local detect_log="$METAB_OUT_DIR/detect.log"
 
-    log_info "Running format detection on $METAB_INPUT …"    # Run once; capture all output, then parse the FORMAT: line from it.
+    log_info "Running format detection on $METAB_INPUT …"
+    # Run once; capture all output, then parse the FORMAT: line from it.
     Rscript --no-save "$SCRIPTS_DIR/detect_metabolome_input.R" \
           "$METAB_INPUT" "$detect_out" "$sankey_tmp" > "$detect_log" 2>&1 || \
           log_error "Metabolome format detection failed. See $detect_log"
@@ -394,7 +425,8 @@ run_transcriptome() {
   local engine="$ENGINE_DIR/transcriptome_pipeline.sh"
   [[ -f "$engine" ]] || log_error "Transcriptome engine not found: $engine"
 
-  # Resolve RNA_SEQ_DIR and REF_DIR to absolute paths so the engine can run  # from a different working directory.
+  # Resolve RNA_SEQ_DIR and REF_DIR to absolute paths so the engine can run
+  # from a different working directory.
   local abs_rna abs_ref abs_out
   abs_rna=$(realpath "$RNA_SEQ_DIR")
   abs_out=$(realpath "$TRANS_OUT_DIR")
@@ -438,7 +470,8 @@ run_transcriptome() {
     log_info "Gene matrix → $TRANS_OUT_DIR/gene-matrix.csv"
   else
     log_warn "Transcriptome engine did not produce a recognisable gene matrix. \
-Check $TRANS_OUT_DIR/transcriptome.log. The integration step will fail unless \you supply --gene-matrix manually."
+Check $TRANS_OUT_DIR/transcriptome.log. The integration step will fail unless \
+you supply --gene-matrix manually."
   fi
 }
 
@@ -458,36 +491,60 @@ run_transcriptome_family_aware() {
     return 0
   fi
 
-  local gff_file="${REF_DIR:-}"
-  [[ -z "$gff_file" ]] && gff_file=$(find "$REF_DIR" -name "*.gff3" -o -name "*.gtf" 2>/dev/null | head -1)
+  local gff_file prot_faa
+  gff_file=$(find "${REF_DIR:-.}" -maxdepth 2 \( -name "*.gff3" -o -name "*.gtf" \) 2>/dev/null | head -1)
   if [[ -z "$gff_file" ]]; then
+    gff_file="${REF_DIR:-}"
     log_warn "No GFF/GTF annotation found — family annotation may be limited."
   fi
+  prot_faa=$(find "${REF_DIR:-.}" -maxdepth 2 \( -name "*.faa" -o -name "*.fasta" \) 2>/dev/null | head -1)
+
+  # ── Resolve the harness paths the gene_families engines read from the
+  # ── environment (they do NOT accept positional arguments).
+  local annot_dir samples_csv de_dir
+  if [[ -f "$gff_file" ]]; then annot_dir="$(dirname "$gff_file")"; else annot_dir="${REF_DIR:-}"; fi
+  [[ -d "$annot_dir" ]] || annot_dir="${REF_DIR:-}"
+  samples_csv="$TRANS_OUT_DIR/samples.txt"
+  [[ -f "$samples_csv" ]] || samples_csv=$(find "$TRANS_OUT_DIR" -maxdepth 2 -name "samples.txt" 2>/dev/null | head -1)
+  de_dir="$TRANS_OUT_DIR/DE_results"
+  [[ -d "$de_dir" ]] || de_dir="$TRANS_OUT_DIR/output/DE_results"
+  log_info "[GF] env: MATRIX_CSV=$gene_mat ANNOT_DIR=${annot_dir:-<none>} DE_DIR=${de_dir:-<none>} SAMPLES_CSV=${samples_csv:-<none>} PROT_FASTA=${prot_faa:-<none>}"
 
   # 1) Gene-family annotation scan
   log_info "[GF-1] Systematic gene-family annotation scan ($GENE_FAMILIES)"
-  Rscript --no-save "$ENGINE_DIR/gene_families/gene_family_annotation.R" \
+  MATRIX_CSV="$gene_mat" ANNOT_DIR="$annot_dir" SAMPLES_CSV="$samples_csv" \
+  OUTPUT_DIR="$gf_dir" GENE_FAMILIES="$GENE_FAMILIES" PROT_FASTA="${prot_faa:-}" \
+    Rscript --no-save "$ENGINE_DIR/gene_families/gene_family_annotation.R" \
     "$gene_mat" "${gff_file:-}" "$gf_dir" "$GENE_FAMILIES" \
     2>&1 | tee "$gf_dir/family_annotation.log" || \
     log_warn "Gene-family annotation had issues — see $gf_dir/family_annotation.log"
 
   # 2) Per-family differential expression
   log_info "[GF-2] Per-family differential expression analysis"
-  Rscript --no-save "$ENGINE_DIR/gene_families/family_de_analysis.R" \
+  MATRIX_CSV="$gene_mat" DE_DIR="$de_dir" ANNOT_DIR="$annot_dir" \
+  SAMPLES_CSV="$samples_csv" OUTPUT_DIR="$gf_dir" \
+  PADJ_CUTOFF="${PADJ_CUTOFF:-0.05}" LOG2FC_CUTOFF="${LOG2FC_CUTOFF:-1.0}" \
+    Rscript --no-save "$ENGINE_DIR/gene_families/family_de_analysis.R" \
     "$gene_mat" "$gf_dir" "${PADJ_CUTOFF:-0.05}" "${LOG2FC_CUTOFF:-1.0}" \
     2>&1 | tee "$gf_dir/family_de.log" || \
     log_warn "Family DE had issues — see $gf_dir/family_de.log"
 
   # 3) Gene-family coordinated heatmaps
   log_info "[GF-3] Gene-family coordinated expression heatmaps"
-  Rscript --no-save "$ENGINE_DIR/gene_families/stage_heatmaps.R" \
+  MATRIX_CSV="$gene_mat" SAMPLES_CSV="$samples_csv" OUTPUT_DIR="$gf_dir" \
+  COLOR_PALETTE="$COLOR_PALETTE" \
+    Rscript --no-save "$ENGINE_DIR/gene_families/stage_heatmaps.R" \
     "$gene_mat" "$gf_dir" "$COLOR_PALETTE" \
-    2>&1 | tee "$gf_dir/family_heatmaps.log" || \    log_warn "Family heatmaps had issues — see $gf_dir/family_heatmaps.log"
+    2>&1 | tee "$gf_dir/family_heatmaps.log" || \
+    log_warn "Family heatmaps had issues — see $gf_dir/family_heatmaps.log"
 
   # 4) Developmental trajectory clustering (Mfuzz/STEM)
   log_info "[GF-4] Developmental trajectory clustering"
   if command -v Rscript &>/dev/null; then
-    Rscript --no-save "$ENGINE_DIR/gene_families/dev_trajectory_clustering.R" \
+    MATRIX_CSV="$gene_mat" SAMPLES_CSV="$samples_csv" DE_DIR="$de_dir" \
+    OUTPUT_DIR="$gf_dir" DEVEL_STAGES="${DEVEL_STAGES:-}" \
+    PADJ_CUTOFF="${PADJ_CUTOFF:-0.05}" \
+      Rscript --no-save "$ENGINE_DIR/gene_families/dev_trajectory_clustering.R" \
       "$gene_mat" "$gf_dir" "${DEVEL_STAGES:-}" \
       2>&1 | tee "$gf_dir/trajectory_clustering.log" || \
       log_warn "Trajectory clustering had issues"
@@ -526,6 +583,7 @@ run_comparative_transcriptome() {
     run_transcriptome_family_aware
     return 0
   fi
+
   log_info "Multi-species config: $spec_config"
 
   # 1) Orthology analysis (OrthoFinder)
@@ -570,7 +628,8 @@ run_comparative_transcriptome() {
 
   # 5) Cross-species expression matrix (ComBat-seq)
   log_info "[COMP-5] Cross-species expression normalization"
-  if [[ -f "$ENGINE_DIR/comparative_genomics/run_comparative_genomics.py" ]]; then    python3 "$ENGINE_DIR/comparative_genomics/run_comparative_genomics.py" \
+  if [[ -f "$ENGINE_DIR/comparative_genomics/run_comparative_genomics.py" ]]; then
+    python3 "$ENGINE_DIR/comparative_genomics/run_comparative_genomics.py" \
       --config "$spec_config" \
       --output "$TRANS_OUT_DIR/comparative" \
       2>&1 | tee "$TRANS_OUT_DIR/comparative/cross_species.log" || \
@@ -614,7 +673,8 @@ run_comparative_metabolome() {
   MASS_ERROR_PPM="${MASS_ERROR_PPM:-10}" \
   RT_TOLERANCE="${RT_TOLERANCE:-0.3}" \
   COLOR_PALETTE="$COLOR_PALETTE" \
-    python3 "$engine" \    2>&1 | tee "$METAB_OUT_DIR/comparative/comparative_metabolome.log"
+    python3 "$engine" \
+    2>&1 | tee "$METAB_OUT_DIR/comparative/comparative_metabolome.log"
 
   log_info "Comparative metabolome complete → $METAB_OUT_DIR/comparative"
 }
@@ -659,6 +719,7 @@ run_comparative_integration() {
     "${species_tree:-}" \
     "$INTEG_OUT_DIR/comparative/results" \
     2>&1 | tee "$INTEG_OUT_DIR/comparative/comparative_integration.log"
+
   log_info "Comparative integration complete → $INTEG_OUT_DIR/comparative"
 }
 
@@ -702,6 +763,7 @@ run_epitrans() {
 
   local engine="$ENGINE_DIR/epitrans_pipeline.R"
   [[ -f "$engine" ]] || log_error "Epitranscriptomics engine not found: $engine"
+
   log_info "Modification: $EPITRANS_MODIFICATION | Peak FDR: $EPITRANS_PEAK_FDR"
 
   EPITRANS_INPUT="$(realpath "$EPITRANS_INPUT")" \
@@ -713,23 +775,6 @@ run_epitrans() {
       --modification "$EPITRANS_MODIFICATION" \
       --palette "$COLOR_PALETTE" \
       --peak-fdr "$EPITRANS_PEAK_FDR" \
-
-# ── Proteomics inputs ─────────────────────────────────────────────────────────
-PROTEOME_INPUT="${PROTEOME_INPUT:-}"               # proteinGroups.txt / generic matrix
-PROTEOME_DESIGN="${PROTEOME_DESIGN:-}"             # experimental design CSV (sample,group)
-PROTEOME_SPECIES="${PROTEOME_SPECIES:-fungus}"     # species name for annotation
-PROTEOME_PTM="${PROTEOME_PTM:-none}"               # PTM analysis: phospho|acetyl|ubiquitin|none
-# ── 3D Integration inputs ─────────────────────────────────────────────────────
-INTEG3D_GENE="${INTEG3D_GENE:-}"                   # gene matrix for 3D integration
-INTEG3D_METAB="${INTEG3D_METAB:-}"                 # metabolite matrix for 3D integration
-INTEG3D_PROTEIN="${INTEG3D_PROTEIN:-}"             # protein matrix for 3D integration
-INTEG3D_TIMEPOINTS="${INTEG3D_TIMEPOINTS:-}"       # comma-separated time points (A,B,C,D,E)
-INTEG3D_COR_THRESH="${INTEG3D_COR_THRESH:-0.6}"   # correlation threshold
-# ── Comparative association inputs ────────────────────────────────────────────
-COMPARATIVE_ASSOC_GENE="${COMPARATIVE_ASSOC_GENE:-}"     # per-species gene matrices dir
-COMPARATIVE_ASSOC_METAB="${COMPARATIVE_ASSOC_METAB:-}"   # per-species metab matrices dir
-COMPARATIVE_ASSOC_PROTEIN="${COMPARATIVE_ASSOC_PROTEIN:-}" # per-species protein matrices dir
-COMPARATIVE_ASSOC_ORTHO="${COMPARATIVE_ASSOC_ORTHO:-}"   # OrthoFinder orthogroups TSV
       --threads "$THREADS" \
       2>&1 | tee "$EPITRANS_OUT_DIR/epitrans.log"
 
@@ -746,7 +791,8 @@ run_proteome() {
 
   [[ -n "$PROTEOME_INPUT" ]] || log_error "Proteome module: --proteome-input required."
 
-  local engine="$ENGINE_DIR/proteome_pipeline.R"  [[ -f "$engine" ]] || log_error "Proteome engine not found: $engine"
+  local engine="$ENGINE_DIR/proteome_pipeline.R"
+  [[ -f "$engine" ]] || log_error "Proteome engine not found: $engine"
 
   log_info "Input: $PROTEOME_INPUT | Species: $PROTEOME_SPECIES"
 
@@ -790,7 +836,8 @@ run_integration_3d() {
 
   log_info "Gene matrix : ${gene_mat:-N/A}"
   log_info "Metab matrix: ${metab_mat:-N/A}"
-  log_info "Protein mat: ${protein_mat:-N/A}"  log_info "Time points : ${INTEG3D_TIMEPOINTS:-auto-detect}"
+  log_info "Protein mat: ${protein_mat:-N/A}"
+  log_info "Time points : ${INTEG3D_TIMEPOINTS:-auto-detect}"
 
   Rscript --no-save "$engine" \
     --gene-matrix "${gene_mat:-}" \
@@ -832,9 +879,11 @@ run_comparative_association() {
     --metab-dir "${COMPARATIVE_ASSOC_METAB:-}" \
     --protein-dir "${COMPARATIVE_ASSOC_PROTEIN:-}" \
     --orthogroups "${COMPARATIVE_ASSOC_ORTHO:-}" \
+    --pathway-annotation "${PATHWAY_ANNOT:-}" \
     --output "$COMPARATIVE_ASSOC_OUT_DIR" \
     --palette "$COLOR_PALETTE" \
-    --threads "$THREADS" \    2>&1 | tee "$COMPARATIVE_ASSOC_OUT_DIR/comparative_association.log"
+    --threads "$THREADS" \
+    2>&1 | tee "$COMPARATIVE_ASSOC_OUT_DIR/comparative_association.log"
 
   log_info "Comparative association complete → $COMPARATIVE_ASSOC_OUT_DIR"
 }
@@ -878,7 +927,8 @@ run_metabolome() {
   #   matrix-extended  → metabolome_matrix_extended.sh  (more models, interactive Sankey)
   #   matrix-standard  → metabolome_matrix_standard.R   (stable, API-backed KEGG)
   local chosen_engine="$METAB_ENGINE"
-  if [[ "$chosen_engine" == "auto" ]] || [[ "$chosen_engine" == "mzml" ]]; then    # "matrix-standard" has API-backed KEGG and is the feature-complete reference;
+  if [[ "$chosen_engine" == "auto" ]] || [[ "$chosen_engine" == "mzml" ]]; then
+    # "matrix-standard" has API-backed KEGG and is the feature-complete reference;
     # "matrix-extended" adds LASSO, XGBoost, interactive Sankey.
     # Default: matrix-standard (compatible, minimal deps).
     chosen_engine="matrix-standard"
@@ -922,7 +972,8 @@ for mode in ("pos", "neg"):
     if not files:
         print(f"  [harvest] No log2_PQN table for {mode} mode – skipping.", flush=True)
         continue
-    df = pd.read_csv(files[0])    # First column is feature_id; rename to distinguish modes
+    df = pd.read_csv(files[0])
+    # First column is feature_id; rename to distinguish modes
     df.iloc[:, 0] = f"{mode}_" + df.iloc[:, 0].astype(str)
     dfs.append(df)
 
@@ -966,7 +1017,8 @@ PYEOF
 
 # ─────────────────────────────────────────────────────────────────────────────
 # MODULE: INTEGRATION
-# ─────────────────────────────────────────────────────────────────────────────run_integration() {
+# ─────────────────────────────────────────────────────────────────────────────
+run_integration() {
   log_step "[INTEGRATION] Launching O2PLS · Correlation · Nine-Quadrant · WGCNA"
   mkdir -p "$INTEG_OUT_DIR"
 
@@ -1010,7 +1062,8 @@ PYEOF
   INTEGRATION_RESULTS_DIR="$results_dir" \
   INTEGRATION_NQ_REF="${NQ_REF:-}" \
   INTEGRATION_NQ_TREAT="${NQ_TREAT:-}" \
-    Rscript --no-save "$ENGINE_DIR/integration_association.R" \    2>&1 | tee "$INTEG_OUT_DIR/integration.log"
+    Rscript --no-save "$ENGINE_DIR/integration_association.R" \
+    2>&1 | tee "$INTEG_OUT_DIR/integration.log"
 
   log_info "Integration results → $results_dir"
 }
@@ -1054,7 +1107,8 @@ main() {
   Modules     : $MODULES
   Trans mode  : $TRANSCRIPTOME_MODE
   Comp mode   : $COMPARATIVE_MODE
-  Gene families: $GENE_FAMILIES  Output root : $OUTPUT_ROOT
+  Gene families: $GENE_FAMILIES
+  Output root : $OUTPUT_ROOT
   Threads     : $THREADS
   Palette     : $COLOR_PALETTE
 
@@ -1098,7 +1152,8 @@ BANNER
     [[ "$run_epitrans" -eq 1 ]]    && log_info "  • EPITRANSCRIPTOMICS ($EPITRANS_MODIFICATION)"
     [[ "$run_proteome" -eq 1 ]]     && log_info "  • PROTEOMICS (${PROTEOME_SPECIES:-fungus})"
     [[ "$run_integ3d" -eq 1 ]]      && log_info "  • 3D MULTI-OMICS INTEGRATION"
-    [[ "$run_comp_assoc" -eq 1 ]]   && log_info "  • COMPARATIVE MULTI-OMICS ASSOCIATION"    log_info "Gene families: $GENE_FAMILIES"
+    [[ "$run_comp_assoc" -eq 1 ]]   && log_info "  • COMPARATIVE MULTI-OMICS ASSOCIATION"
+    log_info "Gene families: $GENE_FAMILIES"
     log_info "Re-run without --dry-run to execute."
     exit 0
   fi
@@ -1142,8 +1197,10 @@ DONE
   find "$OUTPUT_ROOT" -type f -name "*.pdf" | sort | while read -r f; do
     echo "  PDF  $f"
   done
-  find "$OUTPUT_ROOT" -type f -name "*.csv" | sort | while read -r f; do    echo "  CSV  $f"
+  find "$OUTPUT_ROOT" -type f -name "*.csv" | sort | while read -r f; do
+    echo "  CSV  $f"
   done
 }
 
 main "$@"
+

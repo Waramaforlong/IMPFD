@@ -42,7 +42,8 @@ async def list_result_files(
         tree.setdefault(cat, []).append({
             "id": r.id,
             "file_path": r.file_path,
-            "file_type": r.file_type,            "file_size": r.file_size,
+            "file_type": r.file_type,
+            "file_size": r.file_size,
             "description": r.description,
             "extra_meta": r.extra_meta,
         })
@@ -86,7 +87,8 @@ async def get_result_file(
         ".png": "image/png",
         ".pdf": "application/pdf",
         ".svg": "image/svg+xml",
-        ".csv": "text/csv",        ".tsv": "text/tab-separated-values",
+        ".csv": "text/csv",
+        ".tsv": "text/tab-separated-values",
         ".txt": "text/plain",
         ".log": "text/plain",
         ".html": "text/html",
@@ -130,7 +132,8 @@ async def get_job_summary(
         "total_files": len(results),
         "by_category": {
             cat: len(list(group))
-            for cat, group in __import__("itertools").groupby(                sorted(results, key=lambda r: r.category or "other"),
+            for cat, group in __import__("itertools").groupby(
+                sorted(results, key=lambda r: r.category or "other"),
                 key=lambda r: r.category or "other",
             )
         },

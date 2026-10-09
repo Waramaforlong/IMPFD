@@ -2,14 +2,23 @@
 """
 AIGC Pipeline — Automated Fungal Knowledge Graph Expansion
 ===========================================================
-Uses Ollama LLM + UniProt API to harvest and structure fungal knowledge.
-Target: all fungal secondary metabolites, enzymes, pathways, developmental genes.
+Harvests fungal protein records from the UniProt REST API and writes them to
+a local knowledge graph. Target: fungal secondary metabolites, enzymes,
+pathways, developmental genes.
+
+LLM STATUS (honest note)
+------------------------
+Despite the pipeline name, NO LLM is used at runtime: the llm_extract()
+function below is dead code (it is never called), and the Ollama endpoint
+constants are unused placeholders. All extracted fields come from the UniProt
+entry payload (extract_from_uniprot_entry). AIGC/LLM extraction has not been
+wired up.
 """
 import os, sys, json, sqlite3, time, re, hashlib, csv, urllib.request, urllib.parse
 from collections import defaultdict, Counter
 from datetime import datetime
 
-DC_DIR = "/home/genome2/workspace/Jiazy/claw/terpene_synthase_ml/fungal_digital_cell"
+DC_DIR = os.environ.get("IMPFD_DC_DIR", "/home/genome2/workspace/Jiazy/claw/terpene_synthase_ml/fungal_digital_cell")
 os.makedirs(DC_DIR, exist_ok=True)
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
@@ -42,7 +51,8 @@ EXPANSION_CATEGORIES = {
         "go_terms": ["GO:0020037", "GO:0004497"]
     },
     # ── Cell Wall & Morphology ──
-    "cell_wall": {        "query": "(cell wall organization OR glucan synthase OR chitin) AND (taxonomy:Fungi) AND reviewed:true",
+    "cell_wall": {
+        "query": "(cell wall organization OR glucan synthase OR chitin) AND (taxonomy:Fungi) AND reviewed:true",
         "node_type": "Protein", "category": "Cell wall biogenesis",
         "go_terms": ["GO:0071555", "GO:0009277"]
     },
@@ -86,7 +96,8 @@ EXPANSION_CATEGORIES = {
     # ── Transport ──
     "membrane_transport": {
         "query": "(transporter OR permease OR ATPase OR channel) AND (taxonomy:Fungi) AND reviewed:true AND membrane",
-        "node_type": "Protein", "category": "Membrane transport",        "go_terms": ["GO:0055085", "GO:0006810"]
+        "node_type": "Protein", "category": "Membrane transport",
+        "go_terms": ["GO:0055085", "GO:0006810"]
     },
     # ── DNA/RNA ──
     "dna_replication": {
@@ -130,7 +141,8 @@ EXPANSION_CATEGORIES = {
 def fetch_uniprot_batch(query, max_results=200, batch_size=50):
     """Fetch UniProt entries via REST API"""
     headers = {"User-Agent": "FungalDC/2.0"}
-    all_entries = []    cursor = None
+    all_entries = []
+    cursor = None
 
     while len(all_entries) < max_results:
         params = {'query': query, 'format': 'json', 'size': min(batch_size, max_results - len(all_entries))}
@@ -163,7 +175,11 @@ def fetch_uniprot_batch(query, max_results=200, batch_size=50):
 # LLM EXTRACTOR
 # ═══════════════════════════════════════════════════════════════
 def llm_extract(text, entity_type):
-    """Use Ollama to extract structured entities from text"""
+    """Dead code: intended Ollama LLM extraction, never called (not wired up).
+
+    Kept only as a placeholder; the pipeline currently uses
+    extract_from_uniprot_entry() exclusively.
+    """
     prompt = f"""Extract structured information from this UniProt protein entry. Return ONLY valid JSON, no explanation.
 
 Entity type to extract: {entity_type}
@@ -174,7 +190,8 @@ Text:
 Return JSON format:
 {{"gene_name": "extracted gene symbol", "protein_name": "full protein name",
  "function": "molecular function description", "ec_numbers": ["EC X.X.X.X"],
- "pathways": ["pathway name"], "subcellular": "location", "organism": "species name", "catalytic_activity": "reaction description", "cofactors": ["cofactor names"],
+ "pathways": ["pathway name"], "subcellular": "location", "organism": "species name",
+ "catalytic_activity": "reaction description", "cofactors": ["cofactor names"],
  "go_biological_process": ["GO:XXXXXXX"], "go_molecular_function": ["GO:XXXXXXX"],
  "interactors": ["interacting protein names"], "substrates": ["substrate names"],
  "products": ["product names"]}}"""
@@ -218,6 +235,7 @@ def extract_from_uniprot_entry(entry):
     genes = entry.get("genes", [])
     if genes:
         info["gene_name"] = genes[0].get("geneName", {}).get("value", "")
+
     # Protein name
     pd = entry.get("proteinDescription", {})
     rec_name = pd.get("recommendedName", {}).get("fullName", {}).get("value", "")
@@ -262,6 +280,7 @@ def extract_from_uniprot_entry(entry):
         elif db == "Pfam":
             pfam_id = ref.get("id", "")
             info["pfam_domains"].append(pfam_id)
+
     # Organism
     org = entry.get("organism", {})
     info["organism"] = org.get("scientificName", "")
@@ -306,7 +325,8 @@ class FungalKG:
         self.stats[ntype] += 1
 
     def add_edge(self, src, tgt, rtype, props=None):
-        self.conn.execute("INSERT INTO edges(source_id,target_id,rel_type,properties) VALUES(?,?,?,?)",                          (src, tgt, rtype, json.dumps(props or {}, ensure_ascii=False)))
+        self.conn.execute("INSERT INTO edges(source_id,target_id,rel_type,properties) VALUES(?,?,?,?)",
+                          (src, tgt, rtype, json.dumps(props or {}, ensure_ascii=False)))
         self.stats[rtype] += 1
 
     def commit(self): self.conn.commit()
@@ -350,7 +370,8 @@ def expand_knowledge_graph(max_per_category=50):
             print(f"  ❌ Fetch failed: {e}")
             continue
 
-        for entry in entries:            info = extract_from_uniprot_entry(entry)
+        for entry in entries:
+            info = extract_from_uniprot_entry(entry)
             uid = info["uniprot_id"]
             if not uid: continue
             if uid in all_entries:
@@ -394,7 +415,8 @@ def expand_knowledge_graph(max_per_category=50):
             # ── GO Terms ──
             for go in info["go_terms"][:10]:
                 go_id = f"GO_{go}"
-                kg.add_node(go_id, "GO_Term", go, species="Fungi",                            category="Gene Ontology", props={"go_id": go})
+                kg.add_node(go_id, "GO_Term", go, species="Fungi",
+                            category="Gene Ontology", props={"go_id": go})
                 kg.add_edge(prot_id, go_id, "HAS_GO")
 
             # ── Pfam Domains ──
@@ -432,13 +454,22 @@ def expand_knowledge_graph(max_per_category=50):
                 kg.add_edge(prot_id, rxn_id, "CATALYZES")
 
         kg.commit()
-        print(f"  ✅ Added {total_added} proteins so far (KG: {sum(kg.stats.values())} total nodes/edges)")
+        # Report actual row counts from the database rather than the number of
+        # INSERT OR REPLACE calls (which also counts overwritten duplicates).
+        s_now = kg.get_stats()
+        print(f"  ✅ Processed {total_added} new UniProt entries so far "
+              f"(KG now: {s_now['total_nodes']:,} nodes, {s_now['total_edges']:,} edges)")
 
     # ── Final Stats ──
     s = kg.get_stats()
+    # Actual number of Protein rows in the DB (not the in-run counter)
+    n_prot_db = kg.conn.execute(
+        "SELECT COUNT(*) FROM nodes WHERE node_type='Protein'").fetchone()[0]
     print(f"\n{'='*60}")
     print(f"  EXPANSION COMPLETE")
-    print(f"{'='*60}")    print(f"  Total proteins:   {total_added:,}")
+    print(f"{'='*60}")
+    print(f"  New entries processed this run: {total_added:,}")
+    print(f"  Protein nodes in DB:            {n_prot_db:,}")
     print(f"  Total nodes:      {s['total_nodes']:,}")
     print(f"  Total edges:      {s['total_edges']:,}")
     print(f"  Node types:       {s['node_types']}")

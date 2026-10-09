@@ -42,12 +42,22 @@ FUNGAL_CLASSES = {
     "Vitamin/Cofactor":["vitamin","riboflavin","niacin","folate","biotin","thiamine"],
     "Organic acid":["organic acid","oxalate","benzoate","acetate","propionate","gluconate","glucuronate"],
 }
-def classify(name):    nl = name.lower()
+def classify(name):
+    nl = name.lower()
     hits = [c for c, kws in FUNGAL_CLASSES.items() if any(k in nl for k in kws)]
     return hits if hits else ["Unclassified"]
 
 def cosine_sim(exp_frags, ref_frags, frag_ppm=FRAG_PPM):
-    """Cosine similarity between two fragment lists [(mz, intensity), ...]"""
+    """Cosine similarity between two fragment lists [(mz, intensity), ...].
+
+    Scoring (consistent with ms2_spectral_match.py):
+      - matched reference peaks are aligned to the experimental spectrum and
+        contribute to the dot product;
+      - unmatched experimental peaks are penalized by adding their intensity
+        energy to the experimental norm (they add nothing to the dot product);
+      - the returned match count is one-way: the number of matched REFERENCE
+        peaks (no forward/reverse double counting).
+    """
     if not exp_frags or not ref_frags:
         return 0.0, 0
     ref_mz  = np.array([f[0] for f in ref_frags])
@@ -62,18 +72,24 @@ def cosine_sim(exp_frags, ref_frags, frag_ppm=FRAG_PPM):
         mask = (exp_mz >= rmz - delta) & (exp_mz <= rmz + delta)
         if mask.any():
             aligned[j] = exp_int[mask].max()
-            matched += 1
-    # Also count reverse matches
-    for emz, _ in exp_frags:
-        delta = emz * frag_ppm / 1e6
-        if np.any((ref_mz >= emz - delta) & (ref_mz <= emz + delta)):
-            matched += 1
+            matched += 1  # one-way: matched reference peaks only
 
     dot = np.dot(aligned, ref_int)
     n1, n2 = np.linalg.norm(aligned), np.linalg.norm(ref_int)
     if n1 == 0 or n2 == 0:
         return 0.0, matched
-    return dot / (n1 * n2), matched
+
+    # Penalty for unmatched experimental peaks: their energy inflates the
+    # experimental norm while contributing nothing to the dot product.
+    unmatched_energy = 0.0
+    for emz, eint in exp_frags:
+        delta = emz * frag_ppm / 1e6
+        if not np.any((ref_mz >= emz - delta) & (ref_mz <= emz + delta)):
+            unmatched_energy += float(eint) ** 2
+    norm_exp_penalized = np.sqrt(n1 ** 2 + unmatched_energy)
+    if norm_exp_penalized == 0:
+        return 0.0, matched
+    return float(dot / (norm_exp_penalized * n2)), matched
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # STAGE 1: Load feature m/z values
@@ -86,6 +102,7 @@ feat_mz_set = set(round(m, 4) for m in ft["mz"].values)
 feat_mz_arr = np.array(sorted(feat_mz_set))
 print(f"  Features: {len(ft)}, unique m/z: {len(feat_mz_set)}")
 print(f"  m/z range: {feat_mz_arr[0]:.4f} - {feat_mz_arr[-1]:.4f}")
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # STAGE 2: Stream through MSP database, keep only matching entries
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -130,7 +147,8 @@ for dbf in db_files:
                                 "fragments": [(p[0], ints[i]) for i, p in enumerate(peaks)],
                                 "source": fname
                             }); kept += 1
-                        count += 1                    cur = {}
+                        count += 1
+                    cur = {}
                 elif "=" in line and not in_peaks:
                     k, _, v = line.partition("=")
                     cur[k.strip().upper()] = v.strip()
@@ -174,6 +192,7 @@ for dbf in db_files:
 
 print(f"\n  Total parsed: {total_parsed}, kept: {total_kept}")
 print(f"  Filtered library size: {len(lib_filtered)}")
+
 if not lib_filtered:
     print("ERROR: No database entries match any feature m/z. Check PPM tolerance.")
     sys.exit(1)
@@ -218,7 +237,8 @@ for i, fp in enumerate(mzml_files):
             total_ms2 += 1
     except Exception as e:
         print(f"  [{i+1}] {sid}: ERROR {e}")
-    if (i+1) % 10 == 0:        print(f"  [{i+1}/{len(mzml_files)}] {sid}: collected")
+    if (i+1) % 10 == 0:
+        print(f"  [{i+1}/{len(mzml_files)}] {sid}: collected")
 
 print(f"  Total MS2 spectra: {total_ms2}, unique bins: {len(ms2_by_bin)}")
 
@@ -262,7 +282,8 @@ for i, (_, row) in enumerate(ft.iterrows()):
             for j in candidates:
                 e = lib_filtered[j]
                 if not e["fragments"]: continue
-                cos, n_match = cosine_sim(exp_frags_norm, e["fragments"])                if cos > best_cos:
+                cos, n_match = cosine_sim(exp_frags_norm, e["fragments"])
+                if cos > best_cos:
                     best_cos = cos; best_entry = e; best_entry["cosine"] = cos
                     best_entry["n_match"] = n_match
 
@@ -290,9 +311,14 @@ for i, (_, row) in enumerate(ft.iterrows()):
         stats["none"] += 1
 
     cls = classify(best_result.get("name", ""))
-    level = 2 if best_result.get("inchikey") else (3 if best_result.get("name") else 4)
+    # MSI-style levels: level 2 = real MS2 cosine library match; m/z-only
+    # fallback = level 3 (putative); no hit = level 4.
     if best_result["method"] == "MS2_cosine":
-        level = min(level, 2)  # MS2 match → at least level 2
+        level = 2  # verified by real MS2 spectral cosine match
+    elif best_result["method"] == "mz_only" and best_result.get("name"):
+        level = 3  # putative: precursor m/z match only, no MS2 verification
+    else:
+        level = 4
 
     annotations.append({
         "feature_id": fid, "mz": fmz, "rt": frt,
@@ -306,7 +332,8 @@ for i, (_, row) in enumerate(ft.iterrows()):
         "identification_level": level,
         "method": best_result["method"],
         "metabolite_class": ";".join(cls),
-        "ion_mode": ION_MODE    })
+        "ion_mode": ION_MODE
+    })
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # STAGE 5: Write results
@@ -333,6 +360,6 @@ print(f"{'='*60}")
 print(f"  MS2 cosine matched:  {n_ms2} ({100*n_ms2/len(ft):.1f}%)")
 print(f"  m/z-only fallback:   {n_mz} ({100*n_mz/len(ft):.1f}%)")
 print(f"  Unmatched:           {n_no} ({100*n_no/len(ft):.1f}%)")
-print(f"  Level ≤2 (confidence): {n_level2}")
+print(f"  Level 2 (MS2 cosine verified): {n_level2}")
 print(f"  Unique InChIKeys:    {len(inchikeys)}")
 print(f"  Output: {out_path}")

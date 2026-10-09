@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """
-Enhanced GNN Pathway Mapper — gene/metabolite → KEGG pathway mapping
-with per-stage visualization and subgraph extraction
+Pathway Mapper — gene/metabolite → KEGG pathway mapping with per-stage
+visualization and correlation-network extraction.
+
+Note: despite earlier naming, this module contains NO neural network / GNN.
+Networks are built from the real pathway annotation (KEGG_Pathway / KEGG_ko
+columns) plus co-expression and gene-metabolite correlations, and are used
+only for visualization.
 """
-import os, json, re, numpy as np, pandas as pd
+import os, json, re, sys, numpy as np, pandas as pd
 import networkx as nx
 from collections import defaultdict
 import matplotlib
@@ -42,7 +47,8 @@ KEGG_PATHWAYS = {
     # Secondary metabolism
     'map00940': 'Phenylpropanoid biosynthesis',
     'map00941': 'Flavonoid biosynthesis',
-    'map00945': 'Stilbenoid, diarylheptanoid and gingerol biosynthesis',    'map00950': 'Isoquinoline alkaloid biosynthesis',
+    'map00945': 'Stilbenoid, diarylheptanoid and gingerol biosynthesis',
+    'map00950': 'Isoquinoline alkaloid biosynthesis',
     'map00960': 'Tropane, piperidine and pyridine alkaloid biosynthesis',
     'map00965': 'Betacyanin metabolism',
     'map00966': 'Glucosinolate biosynthesis',
@@ -86,66 +92,112 @@ KEGG_PATHWAYS = {
     'map04071': 'Sphingolipid signaling pathway',
     'map04141': 'Protein processing in endoplasmic reticulum',
     'map04151': 'PI3K-Akt signaling pathway',
-    'map04621': 'NOD-like receptor signaling pathway',}
+    'map04621': 'NOD-like receptor signaling pathway',
+}
 
-def build_gene_pathway_map(eggnog_annot_file, rna_genes):
+def build_gene_pathway_map(eggnog_annot_file, rna_genes, ko2pathway_file=None):
     """
-    Map genes to KEGG pathways using eggNOG annotation.
-    Returns: {gene: [pathway_ids]}
-    """
-    gene_to_ko = defaultdict(set)
-    ko_to_pathway = defaultdict(set)
+    Map genes to KEGG pathways using a REAL functional annotation file
+    (eggNOG-mapper '.emapper.annotations' or an equivalent KEGG annotation TSV).
 
-    # Read eggNOG KO annotations
-    if os.path.exists(eggnog_annot_file):
-        with open(eggnog_annot_file) as f:
+    Real data requirements (no hand-made KO-prefix table is used):
+      * the annotation file must contain either
+          - a 'KEGG_Pathway' column (e.g. 'map00900,map01100'), or
+          - a 'KEGG_ko' column together with a real KO→pathway mapping file
+            (--ko2pathway, TSV: <ko>\t<map_id>).
+      * if neither is available the function exits with an error stating that
+        a real annotation is required.
+
+    Returns: (gene_to_pathway, gene_to_ko)
+    """
+    if not eggnog_annot_file or not os.path.exists(eggnog_annot_file):
+        print("错误:缺少真实输入 eggNOG/KEGG 注释文件 (--eggnog)")
+        print("  build_gene_pathway_map 需要真实功能注释 (含 KEGG_Pathway 或 KEGG_ko 列);")
+        print("  请先用 eggNOG-mapper / KEGG 注释流程生成注释文件后重试。")
+        sys.exit(1)
+
+    # Optional real KO→pathway mapping (e.g. KEGG ko00001 hierarchy export)
+    ko2pathway = defaultdict(set)
+    if ko2pathway_file:
+        if not os.path.exists(ko2pathway_file):
+            print(f"错误:缺少真实输入 KO→pathway 映射文件 {ko2pathway_file}")
+            sys.exit(1)
+        with open(ko2pathway_file) as f:
             for line in f:
                 if line.startswith('#') or not line.strip():
                     continue
-                parts = line.strip().split('\t')
-                if len(parts) < 2:
-                    continue
-                gene_id = parts[0].split('.')[0]  # remove .t1 suffix
-                # Look for KO terms
-                for part in parts:
-                    if part.startswith('ko:'):
-                        ko = part.replace('ko:', '')
-                        gene_to_ko[gene_id].add(ko)
+                parts = line.rstrip('\n').split('\t')
+                if len(parts) >= 2:
+                    ko2pathway[parts[0].strip().lower()].add(parts[1].strip())
 
-    # Map KO to KEGG pathways using KEGG API or built-in mapping
-    # Simplified: use KO prefix to pathway mapping
-    ko_prefix_map = {
-        'K000': 'map00010', 'K001': 'map00010',  # Glycolysis
-        'K002': 'map00250', 'K003': 'map00260',  # Amino acid
-        'K004': 'map00270', 'K005': 'map00270',  # Cys/Met
-        'K006': 'map00020', 'K007': 'map00030',  # TCA/PPP
-        'K008': 'map00051', 'K009': 'map00564',  # Lipid
-        'K010': 'map00900', 'K011': 'map00900',  # Terpenoid
-        'K012': 'map03010', 'K013': 'map03018',  # Ribosome/RNA
-        'K014': 'map03018', 'K015': 'map03018',
-        'K016': 'map00061', 'K017': 'map00562',
-        'K018': 'map00909', 'K019': 'map00909',  # Sesqui/triTPS
-        'K020': 'map02010', 'K021': 'map02010',  # Transport
-        'K022': 'map02010', 'K023': 'map02010',
-        'K030': 'map03010', 'K031': 'map03010',  # Ribosome
-        'K040': 'map04011', 'K041': 'map04111',  # Signaling/Cell cycle
-        'K042': 'map04211', 'K043': 'map04310',  # Longevity/Dev
-        'K050': 'map05010', 'K051': 'map05010',    }
-
+    gene_to_ko = defaultdict(set)
     gene_to_pathway = defaultdict(set)
-    for gene, kos in gene_to_ko.items():
-        for ko in kos:
-            prefix = ko[:4]
-            pw = ko_prefix_map.get(prefix)
-            if pw:
-                gene_to_pathway[gene].add(pw)
+    header = None
+    col = {}
+    n_data = 0
 
-    # Also use gene name/proximity to infer pathways
-    for gene in rna_genes:
-        g = gene.split('.')[0]
-        if g not in gene_to_pathway:
-            # Assign based on eggNOG function matching
-            pass
+    def _token_add(sets, tokens):
+        for tok in tokens:
+            tok = tok.strip().lower()
+            if not tok:
+                continue
+            if tok.startswith('ko:'):
+                tok = tok[3:]
+            if re.fullmatch(r'k\d{5}', tok):          # KEGG ortholog id
+                sets['ko'].add(tok)
+            elif re.fullmatch(r'(map|ko)\d{5}', tok):  # KEGG pathway id
+                sets['pathway'].add(tok if tok.startswith('map') else 'map' + tok[2:])
+
+    with open(eggnog_annot_file) as f:
+        for line in f:
+            if line.startswith('##'):
+                continue
+            if line.startswith('#'):
+                header = line.lstrip('#').strip().split('\t')
+                col = {name.strip(): i for i, name in enumerate(header)}
+                continue
+            if not line.strip():
+                continue
+            parts = line.rstrip('\n').split('\t')
+            if len(parts) < 2:
+                continue
+            n_data += 1
+            gene_id = parts[col.get('query', 0)].split('.')[0]
+
+            sets = {'ko': set(), 'pathway': set()}
+            if 'KEGG_ko' in col and col['KEGG_ko'] < len(parts):
+                _token_add(sets, re.split(r'[,;]', parts[col['KEGG_ko']]))
+            if 'KEGG_Pathway' in col and col['KEGG_Pathway'] < len(parts):
+                _token_add(sets, re.split(r'[,;]', parts[col['KEGG_Pathway']]))
+            if header is None:
+                # Headerless file: scan all fields for real KEGG identifiers
+                field_sets = {'ko': set(), 'pathway': set()}
+                _token_add(field_sets, parts)
+                sets = field_sets
+
+            gene_to_ko[gene_id] |= sets['ko']
+            gene_to_pathway[gene_id] |= sets['pathway']
+
+    if n_data == 0:
+        print(f"错误:注释文件没有数据行: {eggnog_annot_file}")
+        sys.exit(1)
+
+    has_kegg_cols = ('KEGG_ko' in col) or ('KEGG_Pathway' in col) or (header is None)
+    if not has_kegg_cols:
+        print(f"错误:注释文件缺少 KEGG 注释列 (KEGG_Pathway / KEGG_ko): {eggnog_annot_file}")
+        print("  请提供含 KEGG 注释的 eggNOG/KEGG 文件。")
+        sys.exit(1)
+
+    # KO → pathway can only come from a real mapping file
+    if ko2pathway:
+        for gene, kos in gene_to_ko.items():
+            for ko in kos:
+                gene_to_pathway[gene] |= ko2pathway.get(ko, set())
+
+    if not gene_to_pathway:
+        print("错误:未从注释文件解析到任何真实通路映射 (KEGG_Pathway 为空, 且未提供 --ko2pathway 映射)。")
+        print("  手工 KO 前缀表已移除; 请补充 KEGG_Pathway 注释列或提供真实 KO→pathway 映射文件。")
+        sys.exit(1)
 
     return gene_to_pathway, gene_to_ko
 
@@ -175,6 +227,7 @@ def compute_pathway_activity_per_stage(gene_expr, gene_to_pathway, stages=['A','
     df = pd.DataFrame(pathway_activity).T
     df.index.name = 'Pathway'
     return df, pathway_genes
+
 def plot_pathway_stage_heatmap(pathway_activity, output_path):
     """Heatmap: pathway × developmental stage"""
     fig, ax = plt.subplots(figsize=(10, max(8, len(pathway_activity) * 0.35)))
@@ -218,7 +271,8 @@ def plot_gene_metabolite_pathway_network(gene_expr, meta_abund, gene_to_pathway,
             G.add_edge(gene, pw_name, type='in_pathway')
             pw_genes[pw_name].append(gene)
 
-    # Connect pathways that share genes    pw_list = list(pw_genes.keys())
+    # Connect pathways that share genes
+    pw_list = list(pw_genes.keys())
     for i in range(len(pw_list)):
         for j in range(i+1, len(pw_list)):
             shared = set(pw_genes[pw_list[i]]) & set(pw_genes[pw_list[j]])
@@ -262,7 +316,8 @@ def plot_gene_metabolite_pathway_network(gene_expr, meta_abund, gene_to_pathway,
         if edges:
             nx.draw_networkx_edges(G, pos, edgelist=edges, edge_color=color, alpha=0.4, width=1.5, ax=ax)
 
-    labels = {n: n[:40] for n in G.nodes() if G.nodes[n].get('type') == 'pathway'}    nx.draw_networkx_labels(G, pos, labels, font_size=7, font_color='#333333', ax=ax)
+    labels = {n: n[:40] for n in G.nodes() if G.nodes[n].get('type') == 'pathway'}
+    nx.draw_networkx_labels(G, pos, labels, font_size=7, font_color='#333333', ax=ax)
 
     ax.set_title(f'Gene-Pathway-Metabolite Network — Stage {stage}', fontsize=14,
                 fontweight='bold', color='#2E7D32')
@@ -273,8 +328,9 @@ def plot_gene_metabolite_pathway_network(gene_expr, meta_abund, gene_to_pathway,
     plt.close()
     return G
 
-def plot_pathway_cascade(pathway_activity, causal_edges, output_path):
-    """Pathway cascade diagram with causal arrows"""
+def plot_pathway_cascade(pathway_activity, association_edges, output_path):
+    """Pathway activity cascade diagram (association-level annotations only;
+    no causal arrows are drawn)."""
     fig, ax = plt.subplots(figsize=(12, 8), facecolor='white')
 
     stages = pathway_activity.columns.tolist()
@@ -304,12 +360,15 @@ def plot_pathway_cascade(pathway_activity, causal_edges, output_path):
     plt.savefig(output_path, dpi=150, bbox_inches='tight', facecolor='white')
     plt.close()
 
-def run_pathway_analysis(gene_expr, meta_abund, eggnog_file, output_dir, stages=['A','B','C','D','E']):
-    """Complete pathway mapping + visualization pipeline"""
-    os.makedirs(output_dir, exist_ok=True)    results = {}
+def run_pathway_analysis(gene_expr, meta_abund, eggnog_file, output_dir, stages=['A','B','C','D','E'],
+                          ko2pathway_file=None):
+    """Complete pathway mapping + visualization pipeline (requires real KEGG annotation)"""
+    os.makedirs(output_dir, exist_ok=True)
+    results = {}
 
     print("  Building gene→pathway map...")
-    gene_to_pathway, gene_to_ko = build_gene_pathway_map(eggnog_file, gene_expr.index)
+    gene_to_pathway, gene_to_ko = build_gene_pathway_map(eggnog_file, gene_expr.index,
+                                                         ko2pathway_file=ko2pathway_file)
 
     n_mapped = sum(1 for g in gene_expr.index if gene_to_pathway.get(g.split('.')[0]))
     print(f"  Mapped {n_mapped}/{len(gene_expr.index)} genes to pathways")

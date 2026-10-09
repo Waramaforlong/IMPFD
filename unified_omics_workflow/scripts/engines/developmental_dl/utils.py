@@ -21,7 +21,7 @@ PALETTE = {
     'pathway':   sns.color_palette("vlag", 10).as_hex(),
     'heatmap':   sns.color_palette("RdBu_r", 100).as_hex(),
     'umap_bg':   '#F5F7FA',
-    'causal':    {'positive':'#E64B35','negative':'#1565C0','neutral':'#B0B0B0'},
+    'association': {'positive':'#E64B35','negative':'#1565C0','neutral':'#B0B0B0'},
 }
 
 def set_style():
@@ -42,7 +42,8 @@ def set_seed(seed=42):
     except: pass
 
 def load_data(rna_csv, meta_csv, metadata_csv):
-    """Load and validate input data"""    rna = pd.read_csv(rna_csv, index_col=0)
+    """Load and validate input data"""
+    rna = pd.read_csv(rna_csv, index_col=0)
     meta = pd.read_csv(meta_csv, index_col=0)
     mdata = pd.read_csv(metadata_csv)
     # Validate
@@ -86,7 +87,8 @@ def quick_o2pls_screening(rna, meta, n_joint=3, n_gene=300, n_metab=100):
     # Loadings for genes and metabs
     gene_loadings = np.abs(Vt[:n_joint, :rna.shape[0]]).sum(axis=0)
     metab_loadings = np.abs(Vt[:n_joint, rna.shape[0]:]).sum(axis=0)
-    # Top N    top_genes = gene_loadings.argsort()[::-1][:n_gene]
+    # Top N
+    top_genes = gene_loadings.argsort()[::-1][:n_gene]
     top_metabs = metab_loadings.argsort()[::-1][:n_metab]
     return (joint_scores, top_genes, top_metabs,
             pd.DataFrame(joint_scores, index=rna.columns,
@@ -130,7 +132,8 @@ def create_pathway_prior(rna, meta, pathway_json=None):
     for g in gene_names: G.add_node(g, type='gene')
     for m in metab_names: G.add_node(m, type='metabolite')
 
-    # Co-expression edges (top correlations)    rna_corr = rna.T.corr().values
+    # Co-expression edges (top correlations)
+    rna_corr = rna.T.corr().values
     n = len(gene_names)
     for i in range(n):
         for j in range(i+1, n):

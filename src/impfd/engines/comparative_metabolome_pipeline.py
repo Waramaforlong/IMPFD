@@ -5,10 +5,21 @@ COMPARATIVE METABOLOMICS PIPELINE v2.0 — Two-Mode Cross-Comparison Analysis
 Mode A: single-species-multi-treatment  (same species, different conditions, same stage)
 Mode B: multi-species-same-condition   (different species, same treatment, same stage)
 
-14-step pipeline: feature loading → RT alignment → merging → batch correction →
-  annotation merge → chemical class comparison → comparative PCA →
-  species-specific metabolites → shared differential → comparative OPLS-DA →
-  pathway enrichment → bipartite network → comparative ML → diversity indices → report
+Implemented modules (this is the actual scope of the script):
+  M1  config parsing & mode detection (SPECIES_CONFIG or auto-detected result dirs)
+  M2  feature table + annotation loading
+  M3  feature merging by m/z + RT (union / intersection / reference-guided)
+  M4  median-based PQN normalization across datasets
+  M5  annotation merge + chemical class comparison
+  M6  species/condition-specific metabolites (unique InChIKeys)
+  M7  comparative PCA input preparation (sample metadata only; PCA itself not run)
+  M8  metabolite-species bipartite network
+  M9  chemical diversity indices (Shannon, Margalef)
+  M10 summary report (JSON)
+
+NOTE: batch-correction, RT alignment, shared-differential, OPLS-DA, pathway
+enrichment and comparative-ML steps are NOT implemented by this script and are
+no longer claimed here.
 """
 import os, sys, glob, json, warnings, re
 import numpy as np
@@ -42,7 +53,8 @@ log("="*60)
 species_list = []
 if SPEC_CONFIG and os.path.exists(SPEC_CONFIG):
     spec_df = pd.read_csv(SPEC_CONFIG)
-    for _, row in spec_df.iterrows():        sid = str(row.get('species_id', row.get('condition_id', '')))
+    for _, row in spec_df.iterrows():
+        sid = str(row.get('species_id', row.get('condition_id', '')))
         raw_dir = str(row.get('raw_dir', row.get('metab_dir', '')))
         label = str(row.get('label', sid))
         stage = str(row.get('stage', row.get('developmental_stage', '')))
@@ -59,18 +71,11 @@ else:
         if ft: species_list.append({'id': sid, 'raw_dir': d, 'label': sid, 'stage': '', 'treatment': ''})
 
 if len(species_list) < 2:
-    log("WARNING: Need >=2 species/conditions for comparative analysis.")
-    log("Creating demo from available data...")
-    # Try to split one dataset by group
-    for d in sorted(glob.glob("results_*/metab_results/pos/features/feature_table_raw.csv")):
-        ft = pd.read_csv(d)
-        sample_cols = [c for c in ft.columns if c not in ('feature_id','mz','rt')]
-        groups = list(set(c.split('-')[0] for c in sample_cols if '-' in c))
-        if len(groups) >= 2:
-            for g in groups[:2]:
-                species_list.append({'id': g, 'raw_dir': os.path.dirname(os.path.dirname(d)),
-                                     'label': f'Group_{g}', 'stage': g, 'treatment': ''})
-            break
+    print("错误:缺少真实输入 至少 2 个物种/条件分组; 无法进行跨组比较分析")
+    print("  请提供真实分组表 (SPECIES_CONFIG, 含 species_id/condition_id 等列),")
+    print("  或准备 >=2 个 results_*/metab_results 数据目录。")
+    print("  本流程不再把单一数据集按样本名拆分为伪分组 (Group_X); 模拟分组不可用于科学解释。")
+    sys.exit(1)
 
 log(f"  Species/conditions loaded: {len(species_list)}")
 for sp in species_list:
@@ -86,7 +91,8 @@ per_species_stats = []
 
 for sp in species_list:
     sid = sp['id']
-    # Find feature tables    ft_files = glob.glob(os.path.join(sp['raw_dir'], "**/feature_table_raw.csv"), recursive=True)
+    # Find feature tables
+    ft_files = glob.glob(os.path.join(sp['raw_dir'], "**/feature_table_raw.csv"), recursive=True)
     if not ft_files:
         ft_files = glob.glob(os.path.join(sp['raw_dir'], "**/pos/features/feature_table_raw.csv"), recursive=True)
 
@@ -130,7 +136,8 @@ for sp in species_list:
     })
     log(f"  {sid} ({sp['label']}): {len(ft)} features, {n_named} named")
 
-if len(all_features) < 2:    log("ERROR: Need >=2 species/conditions with valid feature tables.")
+if len(all_features) < 2:
+    log("ERROR: Need >=2 species/conditions with valid feature tables.")
     sys.exit(1)
 
 # Save per-species stats
@@ -175,6 +182,7 @@ def merge_by_mz_rt(feats_dict, merge_mode='union', ppm_tol=PPM_TOL, rt_tol=RT_TO
         merged.append(row)
 
     return pd.DataFrame(merged)
+
 merged_ft = merge_by_mz_rt(all_features, MERGE_MODE)
 log(f"  Merged features: {len(merged_ft)} ({MERGE_MODE} mode)")
 merged_ft.to_csv(os.path.join(OUTPUT_DIR, "merged_feature_table.csv"), index=False)
@@ -218,7 +226,8 @@ for sid, ann in all_annotations.items():
     ann_copy['species'] = sid
     all_ann_list.append(ann_copy)
 
-if all_ann_list:    combined_ann = pd.concat(all_ann_list, ignore_index=True)
+if all_ann_list:
+    combined_ann = pd.concat(all_ann_list, ignore_index=True)
     combined_ann.to_csv(os.path.join(OUTPUT_DIR, "combined_annotations.csv"), index=False)
 
 # Chemical class comparison
@@ -262,7 +271,8 @@ if class_by_species:
 # ═══════════════════════════════════════════════════════════════════════════════
 # M6. SPECIES-SPECIFIC METABOLITES
 # ═══════════════════════════════════════════════════════════════════════════════
-log("M6. Species/condition-specific metabolites")specific_metabs = {}
+log("M6. Species/condition-specific metabolites")
+specific_metabs = {}
 for sid in all_annotations:
     own_iks = set()
     ann = all_annotations[sid]
@@ -306,7 +316,8 @@ with open(os.path.join(OUTPUT_DIR, "pca_input_info.json"), 'w') as f:
 # ═══════════════════════════════════════════════════════════════════════════════
 log("M8. Metabolite-species/condition bipartite network")
 edges = []
-for _, row in merged_ft.iterrows():    species_present = str(row.get('species_present', '')).split('|')
+for _, row in merged_ft.iterrows():
+    species_present = str(row.get('species_present', '')).split('|')
     fid = row.get('ref_feature', '')
     for sp in species_present:
         if sp: edges.append({'feature_id': fid, 'species': sp, 'weight': 1})
@@ -350,7 +361,8 @@ summary = {
     'n_species': len(species_list),
     'species_ids': [sp['id'] for sp in species_list],
     'per_species_stats': per_species_stats,
-    'n_merged_features': len(merged_ft),    'n_network_edges': len(edges) if not edge_df.empty else 0,
+    'n_merged_features': len(merged_ft),
+    'n_network_edges': len(edges) if not edge_df.empty else 0,
     'chemical_diversity': diversity,
     'output_directory': OUTPUT_DIR,
     'mode_description': {

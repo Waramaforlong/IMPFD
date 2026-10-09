@@ -42,7 +42,8 @@ async def create_job(
             "job_id": job.id,
             "modules": body.modules,
             "parameters": body.parameters,
-        },        task_id=job.id,
+        },
+        task_id=job.id,
     )
 
     return job
@@ -86,7 +87,8 @@ async def get_job(
 
 @router.post("/{job_id}/cancel")
 async def cancel_job(
-    job_id: str,    db: AsyncSession = Depends(get_db),
+    job_id: str,
+    db: AsyncSession = Depends(get_db),
 ):
     """Cancel a running/pending job."""
     stmt = select(Job).where(Job.id == job_id)
@@ -130,7 +132,8 @@ async def delete_job(
 
 
 @router.get("/{job_id}/logs")
-async def get_job_logs(    job_id: str,
+async def get_job_logs(
+    job_id: str,
     lines: int = Query(100, ge=1, le=5000),
     db: AsyncSession = Depends(get_db),
 ):

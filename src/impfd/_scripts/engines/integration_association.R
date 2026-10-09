@@ -42,6 +42,7 @@ suppressPackageStartupMessages({
   library(gridExtra)
   library(dynamicTreeCut)
 })
+
 allowWGCNAThreads()
 
 # ── Runtime configuration (unified-workflow additions) ───────────────────────
@@ -86,6 +87,7 @@ cat("═══ Step 1: Loading Data ═══\n")
 
 meta_raw <- read.csv(META_CSV, row.names = 1, check.names = FALSE)
 gene_raw <- read.csv(GENE_CSV, row.names = 1, check.names = FALSE)
+
 # Remove Label row from metabolome.
 # Capture the original metabolite ids BEFORE coercion so we can restore them;
 # the original code assumed the Label row was always row 1, which corrupted
@@ -130,13 +132,15 @@ cat("After filtering — Genes:", ncol(gene_filt),
 
 dir.create(RESULTS_DIR, recursive = TRUE, showWarnings = FALSE)
 
-# ============================================================================# 2. O2PLS ANALYSIS
+# ============================================================================
+# 2. O2PLS ANALYSIS
 # ============================================================================
 cat("\n═══ Step 2: O2PLS Analysis ═══\n")
 
 # Fit O2PLS model
 # n = joint components, nx/ny = orthogonal components specific to X/Y
-set.seed(42)
+# No RNG seed is set here: set.seed() is reserved for ALLOW_SYNTHETIC-gated demo
+# branches (the O2PLS fit below is deterministic on real data).
 o2_fit <- o2m(gene_filt, meta_filt, n = 2, nx = 1, ny = 1)
 
 cat("O2PLS model summary:\n")
@@ -174,7 +178,8 @@ gene_load <- data.frame(
   Loading1 = o2_fit$W.[, 1], Loading2 = o2_fit$W.[, 2],
   Type = "Gene"
 )
-meta_load <- data.frame(  Feature = colnames(meta_filt),
+meta_load <- data.frame(
+  Feature = colnames(meta_filt),
   Loading1 = o2_fit$C.[, 1], Loading2 = o2_fit$C.[, 2],
   Type = "Metabolite"
 )
@@ -218,6 +223,7 @@ p_var <- ggplot(var_df, aes(x = Component, y = Variance, fill = Type)) +
   theme(axis.title.x = element_blank())
 
 ggsave(paste0(RESULTS_DIR, "/03_O2PLS_variance.pdf"), p_var, width = 6, height = 5, dpi = 600)
+
 # ============================================================================
 # 3. CORRELATION HEATMAP
 # ============================================================================
@@ -231,7 +237,8 @@ top_m <- names(sort(apply(meta_filt, 2, var), decreasing = TRUE))[1:n_meta_hm]
 
 cor_mat <- cor(gene_filt[, top_g], meta_filt[, top_m], method = "pearson")
 
-# Significance testing
+# Significance testing for every gene-metabolite pair
+# (length(top_g) x length(top_m) cor.test calls in total).
 pval_mat <- matrix(NA, nrow = length(top_g), ncol = length(top_m),
                    dimnames = list(top_g, top_m))
 for (i in seq_along(top_g)) {
@@ -240,9 +247,30 @@ for (i in seq_along(top_g)) {
                                 meta_filt[, top_m[j]])$p.value
   }
 }
-sig_mark <- ifelse(pval_mat < 0.001, "***",
-            ifelse(pval_mat < 0.01, "**",
-            ifelse(pval_mat < 0.05, "*", "")))
+
+# BH correction over ALL tests performed (uncorrected p-values are kept;
+# padj is added alongside them).
+padj_mat <- matrix(p.adjust(as.vector(pval_mat), method = "BH"),
+                   nrow = nrow(pval_mat), ncol = ncol(pval_mat),
+                   dimnames = dimnames(pval_mat))
+
+# Significance markers are based on the BH-adjusted p-values so the heatmap
+# does not overstate significance under multiple testing.
+sig_mark <- ifelse(padj_mat < 0.001, "***",
+            ifelse(padj_mat < 0.01, "**",
+            ifelse(padj_mat < 0.05, "*", "")))
+
+# Gene-metabolite correlation table: r, uncorrected p-value, BH-adjusted p.
+cor_tbl <- data.frame(
+  Gene       = rep(rownames(cor_mat), times = ncol(cor_mat)),
+  Metabolite = rep(colnames(cor_mat), each  = nrow(cor_mat)),
+  Pearson_r  = as.vector(cor_mat),
+  pvalue     = as.vector(pval_mat),
+  padj       = as.vector(padj_mat),
+  stringsAsFactors = FALSE
+)
+write.csv(cor_tbl, paste0(RESULTS_DIR, "/04_correlation_results.csv"),
+          row.names = FALSE)
 
 # Shorten long names for display
 shorten_name <- function(x, max_len = 25) {
@@ -262,7 +290,8 @@ ht <- Heatmap(cor_mat,
   column_labels   = shorten_name(colnames(cor_mat)),
   column_names_rot = 45,
   clustering_distance_rows    = "euclidean",
-  clustering_distance_columns = "euclidean",  clustering_method_rows      = "ward.D2",
+  clustering_distance_columns = "euclidean",
+  clustering_method_rows      = "ward.D2",
   clustering_method_columns   = "ward.D2",
   cell_fun = function(j, i, x, y, width, height, fill) {
     if (sig_mark[i, j] != "")
@@ -307,6 +336,7 @@ if (length(ref_idx) == 0 || length(treat_idx) == 0) {
   meta_fc <- log2((rowMeans(meta_raw[top_metas, treat_idx, drop = FALSE]) + 1e-6) /
                   (rowMeans(meta_raw[top_metas, ref_idx,   drop = FALSE]) + 1e-6))
 }
+
 # For nine-quadrant: pair-wise corr between top genes & metabolites
 # Select features with significant correlations
 gene_cor_mean <- rowMeans(abs(cor_mat))
@@ -350,6 +380,7 @@ quad_colors <- c(
   "Stable & Mid Cor"  = "#B09C85",
   "Stable & Low Cor"  = "#D9D9D9"
 )
+
 # Label top hits
 nq_df$label <- ""
 top_idx <- order(abs(nq_df$Gene_log2FC) * nq_df$Meta_cor, decreasing = TRUE)[1:15]
@@ -366,7 +397,8 @@ p_nq <- ggplot(nq_df, aes(x = Gene_log2FC, y = Meta_cor, color = Quadrant)) +
                   color = "black", segment.color = "grey60") +
   scale_color_manual(values = quad_colors) +
   labs(title = "Nine-Quadrant Association Plot",
-       subtitle = "Gene log2FC (E vs A) × Mean |Correlation| with metabolites",
+       subtitle = sprintf("Gene log2FC (%s vs %s) × Mean |Correlation| with metabolites",
+                          nq_treat_grp, nq_ref_grp),
        x = expression(log[2]~"Fold Change (Gene)"),
        y = "Mean |Pearson r| with metabolites") +
   theme_pub +
@@ -394,7 +426,8 @@ plot(sampleTree, main = "Sample Clustering (outlier detection)",
 dev.off()
 
 # Choose soft-thresholding power
-powers <- c(1:20)sft <- pickSoftThreshold(datExpr, powerVector = powers,
+powers <- c(1:20)
+sft <- pickSoftThreshold(datExpr, powerVector = powers,
                           networkType = "signed", verbose = 0)
 
 # ── Scale-Free Topology Fit Plot ─────────────────────────────────────────────
@@ -438,7 +471,8 @@ net <- blockwiseModules(
   networkType      = "signed",
   TOMType          = "signed",
   minModuleSize    = 30,
-  mergeCutHeight   = 0.25,  numericLabels    = TRUE,
+  mergeCutHeight   = 0.25,
+  numericLabels    = TRUE,
   saveTOMs         = FALSE,
   verbose          = 0
 )
@@ -482,7 +516,8 @@ col_fun2 <- colorRamp2(c(-1, -0.5, 0, 0.5, 1),
                          c("#2166AC", "#92C5DE", "#FFFFFF", "#F4A582", "#B2182B"))
 
 ht_wgcna <- Heatmap(modTraitCor,
-  name = "Correlation",  col  = col_fun2,
+  name = "Correlation",
+  col  = col_fun2,
   row_names_gp    = gpar(fontsize = 9),
   column_names_gp = gpar(fontsize = 7),
   column_labels   = shorten_name(colnames(modTraitCor), 22),
@@ -526,7 +561,8 @@ p_mmgs <- ggplot(mm_gs_df, aes(x = abs(MM), y = GS)) +
   geom_point(aes(color = InModule), size = 1.8, alpha = 0.7) +
   scale_color_manual(values = c("TRUE" = "#E64B35", "FALSE" = "grey75"),
                      labels = c("Other", best_module),
-                     name = "Module") +  geom_smooth(data = filter(mm_gs_df, InModule),
+                     name = "Module") +
+  geom_smooth(data = filter(mm_gs_df, InModule),
               method = "lm", se = TRUE, color = "#E64B35",
               fill = "#FDDBC7", linewidth = 0.8) +
   labs(title = paste0("Module Membership vs Gene Significance"),
@@ -570,7 +606,8 @@ p_composite <- (p_o2_score | p_nq) / (p_sft1 | p_mmgs) +
   plot_annotation(
     title    = "Multi-Omics Association Analysis: Transcriptome × Metabolome",
     subtitle = "O2PLS · Correlation · Nine-Quadrant · WGCNA",
-    tag_levels = "A",    theme = theme(
+    tag_levels = "A",
+    theme = theme(
       plot.title = element_text(size = 18, face = "bold", hjust = 0.5),
       plot.subtitle = element_text(size = 12, hjust = 0.5, color = "grey40")
     )

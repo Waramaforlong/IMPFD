@@ -42,6 +42,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+
 VERSION = "1.0.0"
 
 ENGINE_DIR = Path(__file__).resolve().parent
@@ -86,7 +87,8 @@ def run_engine(engine_script, args_dict, step_name, output_dir, logger):
 
     if result.returncode != 0:
         logger.error("%s step FAILED (exit %d). See %s", step_name, result.returncode, step_log)
-        logger.error("STDERR: %s", result.stderr[:1000])        return False
+        logger.error("STDERR: %s", result.stderr[:1000])
+        return False
 
     logger.info("%s step completed successfully.", step_name)
     return True
@@ -130,7 +132,8 @@ def generate_report(output_dir, steps_run, logger):
 <div class="summary-box"><ul>{files_html}</ul></div>
 <h2>Methodology</h2>
 <div class="summary-box">
-<p><strong>Orthology:</strong> Reciprocal best-BLAST + MCL clustering (OrthoFinder-compatible format)</p><p><strong>Phylogenetics:</strong> MAFFT alignment → Gap trimming → IQ-TREE ML (ModelFinder + UFBoot 1000)</p>
+<p><strong>Orthology:</strong> Reciprocal best-BLAST + MCL clustering (OrthoFinder-compatible format)</p>
+<p><strong>Phylogenetics:</strong> MAFFT alignment → Gap trimming → IQ-TREE ML (ModelFinder + UFBoot 1000)</p>
 <p><strong>Synteny:</strong> MCScanX-style collinear block detection from orthogroup order</p>
 <p><strong>Structural Variation:</strong> Genome architecture profiling (size, GC, N50, repeat content, gene density, breakpoint density)</p>
 </div>
@@ -151,6 +154,8 @@ def main():
     parser.add_argument("--steps", default="all",
                         help="Comma-separated: orthology,phylogeny,synteny,sv,all")
     parser.add_argument("--cpus", type=int, default=8)
+    parser.add_argument("--blocks_tsv", default=None,
+                        help="Precomputed collinearity blocks TSV for synteny_analysis.py (required for real synteny analysis)")
     args = parser.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)
@@ -174,7 +179,8 @@ def main():
 
     # Create per-step output directories
     step_dirs = {}
-    for step in steps_to_run:        d = os.path.join(args.output_dir, step)
+    for step in steps_to_run:
+        d = os.path.join(args.output_dir, step)
         os.makedirs(d, exist_ok=True)
         step_dirs[step] = d
 
@@ -219,6 +225,7 @@ def main():
         else:
             steps_failed.append("phylogeny")
             logger.warning("Phylogenetics failed — downstream steps may have limited input.")
+
     # ═══════════════════════════════════════════════════════════════════════════
     # ③ SYNTENY & COLLINEARITY
     # ═══════════════════════════════════════════════════════════════════════════
@@ -229,6 +236,7 @@ def main():
             "genome_dir": args.genome_dir,
             "gff_dir": args.gff_dir,
             "orthogroups_tsv": orthogroups_tsv if os.path.isfile(orthogroups_tsv) else None,
+            "blocks_tsv": args.blocks_tsv,
             "output_dir": step_dirs["synteny"],
             "min_block_size": 5,
             "cpus": args.cpus,
@@ -262,7 +270,8 @@ def main():
     generate_report(args.output_dir, steps_completed, logger)
 
     # ── Summary ──────────────────────────────────────────────────────────────
-    logger.info("\n" + "=" * 70)    logger.info("  COMPARATIVE GENOMICS PIPELINE COMPLETE")
+    logger.info("\n" + "=" * 70)
+    logger.info("  COMPARATIVE GENOMICS PIPELINE COMPLETE")
     logger.info("  Completed: %s", ", ".join(steps_completed) if steps_completed else "none")
     if steps_failed:
         logger.error("  Failed: %s", ", ".join(steps_failed))

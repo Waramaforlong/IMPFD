@@ -42,7 +42,8 @@ EXAMPLE:
         --output_dir output/gene_family_classification \\
         --cpus 16
 
-================================================================================"""
+================================================================================
+"""
 
 import argparse
 import json
@@ -86,7 +87,8 @@ def setup_logging(output_dir):
     logger.setLevel(logging.DEBUG)
 
     fmt = logging.Formatter(
-        "[%(asctime)s] %(levelname)-8s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"    )
+        "[%(asctime)s] %(levelname)-8s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
+    )
     fh = logging.FileHandler(log_path, mode="w")
     fh.setLevel(logging.DEBUG)
     fh.setFormatter(fmt)
@@ -130,7 +132,8 @@ def load_reference_database(tsv_path, logger):
             continue
         # Find the empty-string boundary between pfam domains and motif
         # Format: family|subfamily|display|pfam1|pfam2|...||motif|cat_type|substrate|product|count|dev|pmid|notes
-        empty_idx = None        for i, p in enumerate(parts):
+        empty_idx = None
+        for i, p in enumerate(parts):
             if p == "" and i >= 3:
                 empty_idx = i
                 break
@@ -174,7 +177,8 @@ def load_reference_database(tsv_path, logger):
 # PROTEOME PARSER
 # ═══════════════════════════════════════════════════════════════════════════════
 def parse_proteome(faa_path, logger):
-    """Read proteome FASTA. Returns {protein_id: SeqRecord}."""    proteins = {}
+    """Read proteome FASTA. Returns {protein_id: SeqRecord}."""
+    proteins = {}
     for rec in SeqIO.parse(faa_path, "fasta"):
         proteins[rec.id] = rec
     logger.info("Parsed %d protein sequences from proteome.", len(proteins))
@@ -218,7 +222,8 @@ def scan_diagnostic_motifs(proteins, ref_db, logger):
 
     # Compile motif → subfamily mapping
     motif_map = {}  # motif_regex -> list of subfamily_ids
-    for sf_id, entry in ref_db.items():        motif_str = entry.get("diagnostic_motif", "")
+    for sf_id, entry in ref_db.items():
+        motif_str = entry.get("diagnostic_motif", "")
         if motif_str and motif_str != "-":
             # Split comma-separated motifs
             for m in motif_str.split(","):
@@ -262,7 +267,8 @@ def scan_diagnostic_motifs(proteins, ref_db, logger):
                 for sf_id in motif_map[motif_str]:
                     hits[prot_id][sf_id].extend(matches)
                     has_hit = True
-        total_scanned += 1        if has_hit:
+        total_scanned += 1
+        if has_hit:
             total_with_hits += 1
 
     logger.info("  Scanned %d proteins; %d have diagnostic motif hits.",
@@ -306,7 +312,8 @@ def classify_by_domains(protein_domains, ref_db, logger):
                     "domain_score": round(total_score, 3),
                     "matched_domains": list(matched_required | matched_optional),
                     "required_matched": list(matched_required),
-                    "optional_matched": list(matched_optional),                    "display_name": entry["display_name"],
+                    "optional_matched": list(matched_optional),
+                    "display_name": entry["display_name"],
                 })
 
     # Keep top 3 assignments per protein by score
@@ -350,7 +357,8 @@ def composite_scoring(domain_assignments, motif_hits, ref_db, logger):
         sf_scores = defaultdict(lambda: {"domain_score": 0.0, "motif_hits": 0, "motif_strings": []})
 
         for d in dom_hits:
-            sf = d["subfamily_id"]            sf_scores[sf]["domain_score"] = max(sf_scores[sf]["domain_score"], d["domain_score"])
+            sf = d["subfamily_id"]
+            sf_scores[sf]["domain_score"] = max(sf_scores[sf]["domain_score"], d["domain_score"])
             sf_scores[sf]["display_name"] = d["display_name"]
             sf_scores[sf]["family_id"] = d["family_id"]
             sf_scores[sf]["matched_domains"] = d["matched_domains"]
@@ -394,7 +402,8 @@ def composite_scoring(domain_assignments, motif_hits, ref_db, logger):
         final_df = final_df.drop_duplicates(subset=["protein_id", "subfamily_id"], keep="first")
         final_df = final_df.drop_duplicates(subset=["protein_id", "display_name"], keep="first")
 
-    logger.info("  Final assignments: %d protein-subfamily pairs.", len(final_df))    if not final_df.empty:
+    logger.info("  Final assignments: %d protein-subfamily pairs.", len(final_df))
+    if not final_df.empty:
         confidence_counts = final_df["confidence"].value_counts().to_dict()
     else:
         confidence_counts = {}
@@ -438,7 +447,8 @@ def generate_visualizations(assignments_df, output_dir, logger):
     ax.set_title("Gene Family Distribution — Sub-Family Classification")
     ax.invert_yaxis()
     for i, v in enumerate(family_counts.values):
-        ax.text(v + 1, i, str(v), va="center", fontsize=8, color="#2D2D2D")    fig.tight_layout()
+        ax.text(v + 1, i, str(v), va="center", fontsize=8, color="#2D2D2D")
+    fig.tight_layout()
     fig.savefig(os.path.join(output_dir, "family_distribution.pdf"))
     plt.close(fig)
     logger.info("  ✓ family_distribution.pdf")
@@ -482,7 +492,8 @@ def generate_visualizations(assignments_df, output_dir, logger):
     # ── 4. Confidence × Family heatmap ───────────────────────────────────────
     cross = pd.crosstab(assignments_df["family_id"], assignments_df["confidence"])
     if not cross.empty:
-        fig, ax = plt.subplots(figsize=(10, max(6, len(cross) * 0.3)))        sns.heatmap(cross, annot=True, fmt="d", cmap="YlOrRd",
+        fig, ax = plt.subplots(figsize=(10, max(6, len(cross) * 0.3)))
+        sns.heatmap(cross, annot=True, fmt="d", cmap="YlOrRd",
                     linewidths=0.5, linecolor="white", cbar_kws={"label": "Gene Count"},
                     ax=ax)
         ax.set_title("Confidence Tier Distribution Across Gene Families")
@@ -526,7 +537,8 @@ def generate_html_report(assignments_df, output_dir, logger):
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><title>Gene Family Sub-Classification Report</title>
+<head><meta charset="UTF-8">
+<title>Gene Family Sub-Classification Report</title>
 <style>
   *{{box-sizing:border-box;margin:0;padding:0}}
   body{{font-family:'Segoe UI',system-ui,sans-serif;line-height:1.6;color:#1a1a2e;background:#f8f9fa;padding:2rem}}
@@ -569,6 +581,7 @@ def generate_html_report(assignments_df, output_dir, logger):
     with open(report_path, "w") as fh:
         fh.write(html)
     logger.info("  ✓ HTML report: %s", report_path)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # MAIN
@@ -614,6 +627,7 @@ def main():
 
     # ── Load Reference ───────────────────────────────────────────────────────
     ref_db = load_reference_database(args.ref_db, logger)
+
     # ── Parse Proteome ───────────────────────────────────────────────────────
     proteins = parse_proteome(args.proteome_faa, logger)
 
@@ -659,6 +673,7 @@ def main():
             sep="\t", index=False
         )
         logger.info("  ✓ Diagnostic motif hits: %d rows", len(motif_rows))
+
     # ── Visualizations ──────────────────────────────────────────────────────
     generate_visualizations(assignments_df, args.output_dir, logger)
 

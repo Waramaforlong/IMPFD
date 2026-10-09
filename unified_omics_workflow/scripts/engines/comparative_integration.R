@@ -12,10 +12,14 @@
 #
 # I1. Per-group O2PLS (separate for each species/condition)
 # I2. Comparative O2PLS loadings (conserved vs specific drivers)
+#     — not implemented in this version (descriptive text only)
 # I3. Comparative nine-quadrant plots (faceted)
+#     — not implemented in this version (requires real sample group labels)
 # I4. WGCNA module preservation Z-score (multi-species only)
+#     — not implemented in this version
 # I5. Conserved gene-metabolite association pairs
 # I6. Phylogenetic-aware correlation (multi-species only, if tree provided)
+#     — not implemented in this version
 ################################################################################
 options(warn = 1)
 suppressPackageStartupMessages({
@@ -42,14 +46,32 @@ cat("╚════════════════════════
 mode_desc <- list(
   single = "Same species, different treatments/conditions, same developmental stage",
   multi  = "Different species, same treatment/condition, same developmental stage"
-)cat(sprintf("Mode description: %s\n\n", mode_desc[[comparative_mode]]))
+)
+cat(sprintf("Mode description: %s\n\n", mode_desc[[comparative_mode]]))
+
+mode_txt <- if (is.null(mode_desc[[comparative_mode]])) "unknown mode" else mode_desc[[comparative_mode]]
+
+# Status report accumulated for the generated text report (written at the end).
+# Sections that are not implemented are marked with the literal string
+# "not implemented in this version" in BOTH the console output and the report file.
+report_lines <- c(
+  "Comparative Integration v2.0 — status report",
+  sprintf("Mode: %s — %s", comparative_mode, mode_txt),
+  sprintf("Date: %s", Sys.Date()),
+  sprintf("Gene matrix : %s", if (gene_csv != "") gene_csv else "(none provided)"),
+  sprintf("Metab matrix: %s", if (metab_csv != "") metab_csv else "(none provided)"),
+  ""
+)
 
 # ═══════════════════════════════════════════════════════════════════
 # I1. PER-GROUP O2PLS
 # ═══════════════════════════════════════════════════════════════════
 cat("═══ I1. Per-Group O2PLS ═══\n")
 cat("Each species/condition independently: O2PLS(gene_matrix, metab_matrix)\n")
+cat("  note: this run analyses the single gene/metabolite matrix pair provided on the\n")
+cat("  command line; execute once per group to obtain a true per-group comparison\n")
 
+i1_status <- "not computed (inputs missing, < 6 common samples, or OmicsPLS unavailable)"
 o2pls_summary <- data.frame()
 if (gene_csv != "" && file.exists(gene_csv) && metab_csv != "" && file.exists(metab_csv)) {
   gene_mat <- read.csv(gene_csv, row.names = 1, check.names = FALSE)
@@ -86,15 +108,19 @@ if (gene_csv != "" && file.exists(gene_csv) && metab_csv != "" && file.exists(me
         write.csv(scores, file.path(out_dir, "o2pls_scores.csv"), row.names = FALSE)
 
         # Save joint loadings
-        loadings_X <- data.frame(feature = colnames(X), loading = o2m_res$W.[,1])        loadings_Y <- data.frame(feature = colnames(Y), loading = o2m_res$C.[,1])
+        loadings_X <- data.frame(feature = colnames(X), loading = o2m_res$W.[,1])
+        loadings_Y <- data.frame(feature = colnames(Y), loading = o2m_res$C.[,1])
         write.csv(loadings_X, file.path(out_dir, "o2pls_gene_loadings.csv"), row.names = FALSE)
         write.csv(loadings_Y, file.path(out_dir, "o2pls_metab_loadings.csv"), row.names = FALSE)
         cat("  O2PLS results saved\n")
+        i1_status <- "computed (OmicsPLS o2m)"
       }, error = function(e) {
         cat(sprintf("  O2PLS failed: %s\n", e$message))
+        i1_status <- "not computed (O2PLS failed — see console)"
       })
     } else {
       cat("  OmicsPLS not available — skipping O2PLS\n")
+      i1_status <- "not computed (OmicsPLS package not installed)"
     }
   }
 }
@@ -111,62 +137,30 @@ if (comparative_mode == "multi") {
 } else {
   cat("  Single-species: identify treatment-responsive gene/metabolite drivers\n")
 }
+cat("  [not implemented in this version] — no cross-group loading comparison is computed; this section is descriptive only.\n")
 
 # ═══════════════════════════════════════════════════════════════════
 # I3. COMPARATIVE NINE-QUADRANT PLOTS
 # ═══════════════════════════════════════════════════════════════════
 cat("\n═══ I3. Comparative Nine-Quadrant Plots ═══\n")
-if (gene_csv != "" && metab_csv != "" && file.exists(gene_csv) && file.exists(metab_csv)) {
-  gene_mat <- read.csv(gene_csv, row.names = 1, check.names = FALSE)
-  meta_mat <- read.csv(metab_csv, row.names = 1, check.names = FALSE)
-  common <- intersect(colnames(gene_mat), colnames(meta_mat))
-
-  if (length(common) >= 6) {
-    # Compute fold changes between two extreme groups per condition
-    # For demo: use first half vs second half
-    mid <- length(common) %/% 2
-    g1 <- common[1:mid]; g2 <- common[(mid+1):length(common)]
-
-    gene_fc <- rowMeans(as.matrix(gene_mat[, g2]), na.rm = TRUE) -
-               rowMeans(as.matrix(gene_mat[, g1]), na.rm = TRUE)
-    meta_fc <- rowMeans(as.matrix(meta_mat[, g2]), na.rm = TRUE) -
-               rowMeans(as.matrix(meta_mat[, g1]), na.rm = TRUE)
-    nq_df <- data.frame(
-      gene = rep(names(gene_fc)[1:min(500, length(gene_fc))],
-                 each = min(500, length(meta_fc))),
-      gene_fc = rep(gene_fc[1:min(500, length(gene_fc))],
-                    each = min(500, length(meta_fc))),
-      metab = rep(names(meta_fc)[1:min(500, length(meta_fc))],
-                  times = min(500, length(gene_fc))),
-      metab_fc = rep(meta_fc[1:min(500, length(meta_fc))],
-                     times = min(500, length(gene_fc)))
-    )
-
-    # Classify quadrants
-    nq_df$quadrant <- with(nq_df, ifelse(abs(gene_fc) < 1 & abs(metab_fc) < 1, "Center",
-      ifelse(gene_fc > 1 & metab_fc > 1, "Q1(++)",
-      ifelse(gene_fc < -1 & metab_fc > 1, "Q2(-+)",
-      ifelse(gene_fc < -1 & metab_fc < -1, "Q3(--)",
-      ifelse(gene_fc > 1 & metab_fc < -1, "Q4(+-)", "Border"))))))
-
-    nq_summary <- as.data.frame(table(nq_df$quadrant))
-    colnames(nq_summary) <- c("Quadrant", "Count")
-    write.csv(nq_summary, file.path(out_dir, "nine_quadrant_summary.csv"), row.names = FALSE)
-    cat(sprintf("  Nine-quadrant summary saved (%d pairs)\n", nrow(nq_df)))
-  }
-}
+cat("  [not implemented in this version] — no nine-quadrant comparison is computed.\n")
+cat("  A real nine-quadrant comparison requires real sample group / treatment labels\n")
+cat("  defining the two conditions. The previous version compared the 'first half of\n")
+cat("  samples' vs the 'second half of samples', which is an arbitrary (sample-order\n")
+cat("  dependent) grouping rather than a real comparison — that fake comparison has\n")
+cat("  been removed entirely and is not replaced by another invented grouping.\n")
 
 # ═══════════════════════════════════════════════════════════════════
 # I4. WGCNA MODULE PRESERVATION (multi-species only)
 # ═══════════════════════════════════════════════════════════════════
 cat("\n═══ I4. WGCNA Module Preservation ═══\n")
+cat("  [not implemented in this version] — no module preservation Z-score is computed.\n")
 if (comparative_mode == "multi") {
-  cat("Multi-species mode: computing module preservation Z-score\n")
-  cat("  Reference network → Test network\n")
+  cat("Multi-species mode: planned method (not executed in this version):\n")
+  cat("  Reference network → Test network via WGCNA::modulePreservation()\n")
   cat("  Zsummary > 10 = strongly preserved\n")
   cat("  Zsummary 2-10 = weakly/moderately preserved\n")
   cat("  Zsummary < 2 = not preserved (species-specific module)\n")
-  cat("  Requires WGCNA::modulePreservation() — run with WGCNA installed for full output\n")
 } else {
   cat("Single-species mode: module preservation not applicable\n")
   cat("  (Same species — modules are inherently shared across treatments)\n")
@@ -174,8 +168,10 @@ if (comparative_mode == "multi") {
 }
 
 # ═══════════════════════════════════════════════════════════════════
-# I5. CONSERVED GENE-METABOLITE PAIRS# ═══════════════════════════════════════════════════════════════════
+# I5. CONSERVED GENE-METABOLITE PAIRS
+# ═══════════════════════════════════════════════════════════════════
 cat("\n═══ I5. Conserved Gene-Metabolite Association Pairs ═══\n")
+i5_status <- "not computed (inputs missing or < 6 common samples)"
 if (gene_csv != "" && metab_csv != "" && file.exists(gene_csv) && file.exists(metab_csv)) {
   gene_mat <- read.csv(gene_csv, row.names = 1, check.names = FALSE)
   meta_mat <- read.csv(metab_csv, row.names = 1, check.names = FALSE)
@@ -201,8 +197,10 @@ if (gene_csv != "" && metab_csv != "" && file.exists(gene_csv) && file.exists(me
       pairs_df <- pairs_df[order(-abs(pairs_df$correlation)), ]
       write.csv(pairs_df, file.path(out_dir, "strong_gene_metab_pairs.csv"), row.names = FALSE)
       cat(sprintf("  Strong pairs (|r|>0.7): %d\n", nrow(pairs_df)))
+      i5_status <- sprintf("computed: %d strong pairs (|r|>0.7) written from the provided matrices", nrow(pairs_df))
     } else {
       cat("  No strong gene-metabolite pairs found (|r|>0.7)\n")
+      i5_status <- "computed: no gene-metabolite pairs above |r|>0.7 in the provided matrices"
     }
   }
 }
@@ -211,32 +209,53 @@ if (gene_csv != "" && metab_csv != "" && file.exists(gene_csv) && file.exists(me
 # I6. PHYLOGENETIC-AWARE CORRELATION (multi-species only)
 # ═══════════════════════════════════════════════════════════════════
 cat("\n═══ I6. Phylogenetic-Aware Correlation ═══\n")
+cat("  [not implemented in this version] — no phylogenetic signal (Blomberg K / Pagel lambda) is computed.\n")
 if (comparative_mode == "multi" && species_tree != "" && file.exists(species_tree)) {
   cat(sprintf("  Species tree: %s\n", species_tree))
-  cat("  Computing phylogenetic signal (Blomberg K, Pagel lambda)...\n")
-  if (requireNamespace("ape", quietly = TRUE) && requireNamespace("phytools", quietly = TRUE)) {
-    library(ape); library(phytools)
-    tryCatch({
-      tree <- read.tree(species_tree)
-      cat(sprintf("  Tree loaded: %d tips\n", length(tree$tip.label)))      cat("  Phylogenetic signal analysis ready\n")
-    }, error = function(e) {
-      cat(sprintf("  Tree loading failed: %s\n", e$message))
-    })
+  cat("  A tree was provided, but phylogenetic signal also requires per-species trait\n")
+  cat("  matrices, which this version does not read — nothing is computed from the tree alone.\n")
+  if (requireNamespace("ape", quietly = TRUE)) {
+    tree <- tryCatch(ape::read.tree(species_tree), error = function(e) NULL)
+    if (is.null(tree)) {
+      cat("  Tree loading failed — check the Newick file\n")
+    } else {
+      cat(sprintf("  Tree readable: %d tips (validation only — no signal computed)\n", length(tree$tip.label)))
+    }
   } else {
-    cat("  ape/phytools not available — install for phylogenetic signal computation\n")
+    cat("  ape not available — install for future phylogenetic signal computation\n")
   }
 } else if (comparative_mode == "multi") {
   cat("  No species tree provided — phylogenetic signal not computed\n")
-  cat("  Provide --species-tree <newick> for phylogenetically-aware analysis\n")
+  cat("  Pass the newick species tree as the species-tree argument for future analyses\n")
 } else {
   cat("  Single-species mode: phylogenetic signal not applicable\n")
 }
 
 # ═══════════════════════════════════════════════════════════════════
+# STATUS REPORT — written to disk so the "not implemented in this version"
+# markers appear in the generated report, not only in the console.
+# ═══════════════════════════════════════════════════════════════════
+report_lines <- c(
+  report_lines,
+  sprintf("I1. Per-group O2PLS                : %s", i1_status),
+  "I2. Comparative O2PLS loadings     : not implemented in this version — descriptive text only, no cross-group comparison computed",
+  "I3. Comparative nine-quadrant plots: not implemented in this version — requires real sample group labels; the arbitrary first-half vs second-half split was removed",
+  "I4. WGCNA module preservation      : not implemented in this version — no preservation Z-score computed",
+  sprintf("I5. Conserved gene-metabolite pairs: %s", i5_status),
+  "I6. Phylogenetic-aware correlation : not implemented in this version — no Blomberg K / Pagel lambda computed",
+  "",
+  "No statistic in this report is computed from simulated values;",
+  "computations that are unavailable are reported as not implemented rather than fabricated."
+)
+report_file <- file.path(out_dir, "comparative_integration_report.txt")
+writeLines(report_lines, report_file)
+
+# ═══════════════════════════════════════════════════════════════════
 # SUMMARY
 # ═══════════════════════════════════════════════════════════════════
 cat(sprintf("\nComparative integration complete. Output: %s\n", out_dir))
-cat(sprintf("Mode: %s — %s\n", comparative_mode, mode_desc[[comparative_mode]]))
+cat(sprintf("Mode: %s — %s\n", comparative_mode, mode_txt))
+cat(sprintf("Status report written: %s\n", report_file))
 files <- list.files(out_dir, pattern = "\\.csv$")
 cat(sprintf("Generated files: %d\n", length(files)))
 for (f in files) cat(sprintf("  %s\n", f))

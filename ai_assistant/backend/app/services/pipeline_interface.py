@@ -42,7 +42,8 @@ PARAM_TO_FLAG: dict[str, str] = {
     "species_config":      "--species-config",
     "species_tree":        "--species-tree",
     "feature_merge_mode":  "--feature-merge-mode",
-    "reference_species":   "--reference-species",    "batch_correction":    "--batch-correction",
+    "reference_species":   "--reference-species",
+    "batch_correction":    "--batch-correction",
     "spatial_input":       "--spatial-input",
     "spatial_technology":  "--spatial-technology",
     "spatial_resolution":  "--spatial-resolution",
@@ -86,7 +87,8 @@ MODULE_REQUIREMENTS: dict[str, list[tuple[str, ...]]] = {
         ("species_config",),
     ],
     "comparative-metab": [
-        ("species_config",),    ],
+        ("species_config",),
+    ],
     "spatial-trans": [
         ("spatial_input",),
     ],
@@ -131,6 +133,7 @@ class PipelineInterface:
 
     def __init__(self, workflow_root: str | None = None):
         from app.config import settings
+
         self.workflow_root = Path(workflow_root or settings.workflow_root).resolve()
         self.workspace_dir = Path(settings.workspace_dir).resolve()
         self.entrypoint = self.workflow_root / "run_workflow.sh"
@@ -174,7 +177,8 @@ class PipelineInterface:
 
         return ValidateResult(
             valid=len(errors) == 0,
-            errors=errors,            warnings=warnings,
+            errors=errors,
+            warnings=warnings,
             suggested_modules=suggested,
         )
 
@@ -219,6 +223,7 @@ class PipelineInterface:
                 cmd.extend([cli_flag, ",".join(str(v) for v in val)])
             else:
                 cmd.extend([cli_flag, str(val)])
+
         return cmd
 
     # ── Launch ──────────────────────────────────────────────────────────────
@@ -262,6 +267,7 @@ class PipelineInterface:
         Returns a Popen handle for line-by-line log streaming.
         """
         job = self.prepare_job(job_id, modules, parameters)
+
         log_fh: IO = open(job.log_path, "w", buffering=1)
 
         proc = subprocess.Popen(
@@ -306,7 +312,8 @@ class PipelineInterface:
                     "gene_matrix (pre-computed expression matrix, skips alignment)",
                 ],
                 "modes": ["basic (21-step pipeline)", "family-aware (+12 gene families)"],
-            },            "metabolome": {
+            },
+            "metabolome": {
                 "name": "Metabolome (LC-MS)",
                 "description": "LC-MS metabolomics: raw mzML processing → feature "
                 "detection → multi-DB identification (GNPS, MassBank, HMDB, "
@@ -350,7 +357,8 @@ class PipelineInterface:
                 "ComBat correction → feature merging (union/intersection/ref-guided) "
                 "→ chemical class comparison → comparative PCA/OPLS-DA.",
                 "key_parameters": [
-                    "species_config",                    "feature_merge_mode (union|intersection|ref-guided)",
+                    "species_config",
+                    "feature_merge_mode (union|intersection|ref-guided)",
                 ],
                 "modes": ["single", "multi"],
             },
@@ -394,7 +402,8 @@ class PipelineInterface:
                 "modes": ["m6A", "m5C", "hm5C", "psi", "all"],
             },
             "proteome": {
-                "name": "Proteomics (蛋白质组)",                "description": "Full fungal proteomics: MaxQuant/FragPipe/DIA-NN input → "
+                "name": "Proteomics (蛋白质组)",
+                "description": "Full fungal proteomics: MaxQuant/FragPipe/DIA-NN input → "
                 "filtering & QC → normalization (VSN/quantile) → differential expression "
                 "(limma/empirical Bayes) → volcano/MA plots → PCA/clustering → "
                 "GO/KEGG/InterPro enrichment → PPI network (STRING) → domain/motif "
@@ -438,7 +447,8 @@ class PipelineInterface:
                 ],
                 "modes": ["cross-species", "cross-condition"],
             },
-            "gene_families": {                "name": "Gene Family Dissection",
+            "gene_families": {
+                "name": "Gene Family Dissection",
                 "description": "Systematic analysis of 12 gene families: CAZymes, TFs, "
                 "transporters, kinases, CYP450, BGCs, HSPs, mating-type, "
                 "ubiquitin, epigenetic, proteases, signal transduction. "

@@ -42,7 +42,8 @@ grp_of <- function(x) sub("[0-9]+$", "", x)   # canonical name -> group letter(s
 
 read_clean <- function(path) {
   df <- read.csv(path, check.names = FALSE, stringsAsFactors = FALSE,
-                 fileEncoding = "UTF-8-BOM")  ids <- as.character(df[[1]])
+                 fileEncoding = "UTF-8-BOM")
+  ids <- as.character(df[[1]])
   mat <- df[, -1, drop = FALSE]
   # Drop any "Label" / single-character group row
   lab <- which(toupper(trimws(ids)) == "LABEL")
@@ -86,6 +87,7 @@ if (length(common) < 3) {
               paste(colnames(metab), collapse = ", ")), file = stderr())
   quit(status = 3)
 }
+
 gene_out  <- gene[,  common, drop = FALSE]
 metab_out <- metab[, common, drop = FALSE]
 groups    <- grp_of(common)

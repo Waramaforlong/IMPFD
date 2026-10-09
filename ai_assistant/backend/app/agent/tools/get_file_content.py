@@ -19,6 +19,7 @@ def get_file_content(
     Args:
         job_id: The job ID (UUID) of a completed pipeline run.
         file_path: Relative path to the file within the job's output directory.
+            Paths resolving outside the output directory are rejected.
         n_lines: Maximum number of lines to read (default 50). For large files,
             only the first n_lines are returned.
 
@@ -42,9 +43,22 @@ def get_file_content(
             if not job:
                 return f"❌ 任务不存在 / Job not found: `{job_id}`"
 
-            if not job.output_dir:                return f"❌ 任务无输出目录 / Job has no output dir: `{job_id}`"
+            if not job.output_dir:
+                return f"❌ 任务无输出目录 / Job has no output dir: `{job_id}`"
 
             full_path = Path(job.output_dir) / file_path
+
+            # 路径包含性校验 / Prevent path traversal:
+            # only allow files inside the job's output directory
+            # (same pattern as api/results.py:77-81, hardened against
+            #  sibling-directory prefix collisions via is_relative_to)
+            full_path = full_path.resolve()
+            output_dir = Path(job.output_dir).resolve()
+            if not full_path.is_relative_to(output_dir):
+                return (
+                    "❌ 拒绝访问：路径超出任务输出目录 / Access denied: "
+                    f"`{file_path}` is outside the job output directory"
+                )
 
             if not full_path.exists():
                 # Try to find similar files
@@ -86,7 +100,8 @@ def get_file_content(
                             lines.append(f"| {' | '.join(vals[:8])} |")
 
                         remaining = sum(1 for _ in fh)
-                        if remaining > 0:                            lines.append(f"\n... 还有 {remaining} 行未显示 / {remaining} more rows (use get_file_content with larger n_lines)")
+                        if remaining > 0:
+                            lines.append(f"\n... 还有 {remaining} 行未显示 / {remaining} more rows (use get_file_content with larger n_lines)")
 
                     elif ext in (".log", ".txt"):
                         for i, log_line in enumerate(fh):

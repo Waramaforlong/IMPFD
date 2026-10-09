@@ -12,10 +12,97 @@ from impfd.digital_cell.config import DC_DIR
 os.makedirs(DC_DIR, exist_ok=True)
 EPMC_API = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 
-# ── EXPANDED gene patterns — broader, captures more ──
+# ── Generic gene-symbol pattern ──
+# Matched CASE-SENSITIVELY against the original (non-lowercased) text.
+# The previous pattern `[a-z]{3}[A-Z0-9][a-zA-Z0-9]?` combined with
+# re.IGNORECASE on lowercased text matched every 4-5 letter English word
+# (bona, fide, with, fig1, ...), polluting the graph. The two alternatives
+# below require either a leading capital (Bona-style symbol) or an internal
+# capital/digit (laeA/abc1-style symbol).
+GENE_SYMBOL_PATTERNS = [
+    # Bona-style (capitalised), laeA/abc1-style (internal capital/digit),
+    # and ALLCAPS-with-digit symbols (TPS1, CDC28, ERG9)
+    (r'\b[A-Z][a-z]{2,4}[0-9]?\b'
+     r'|\b[a-z]{3}[A-Z0-9][A-Za-z0-9]{0,4}\b'
+     r'|\b[A-Z]{2,5}[0-9]{1,3}\b', 'Named_gene'),
+]
+
+# Tokens that look like gene symbols but are ordinary words / document
+# artefacts. Compared case-insensitively against the matched token.
+GENE_STOPWORDS = {
+    # document structure / common abbreviations
+    "data", "gene", "genes", "table", "tables", "figure", "figures", "fig",
+    "fig1", "fig2", "fig3", "fig4", "fig5", "suppl", "supp", "et al",
+    # frequent English words that can appear capitalised at sentence start
+    "shows", "show", "shown", "that", "with", "were", "was", "this", "these",
+    "those", "such", "used", "use", "uses", "more", "most", "have", "has",
+    "had", "also", "from", "been", "than", "then", "grew", "grow", "grown",
+    "able", "acid", "acids", "the", "and", "for", "are", "not", "but", "can",
+    "may", "its", "our", "their", "them", "they", "which", "when", "while",
+    "where", "study", "studies", "results", "result", "both", "each", "after",
+    "during", "between", "within", "using", "based", "however", "thus",
+    "therefore", "here", "there", "other", "others", "first", "second",
+    "third", "new", "two", "one", "three", "four", "five", "six", "seven",
+    "eight", "nine", "ten", "all", "any", "some", "many", "few", "well",
+    "high", "low", "large", "small", "found", "identify", "identified",
+    "reported", "analysis", "analyses", "method", "methods", "protein",
+    "proteins", "species", "strain", "strains", "fungi", "fungal",
+    "mushroom", "mushrooms", "cell", "cells", "type", "types", "role",
+    "roles", "level", "levels", "time", "year", "years", "also", "into",
+    "over", "under", "about", "more", "less", "very", "much", "only",
+    "same", "different", "total", "number", "part", "form", "forms",
+    "case", "cases", "group", "groups", "line", "lines", "point", "points",
+    "note", "notes", "value", "values", "name", "names", "order", "site",
+    "sites", "site1", "site2", "table1", "table2", "data1", "data2",
+    # Latin / sentence-starter words that slip through the capitalised branch
+    "bona", "fide", "using", "here", "among", "these", "after", "based",
+    "since", "despite", "although", "because", "during", "finally",
+    "furthermore", "moreover", "overall", "together", "notably",
+    "specifically", "recently", "currently", "importantly", "similarly",
+    "interestingly", "however", "therefore", "thus", "then", "therefore",
+    # common non-gene abbreviations / markers that look like ALLCAPS symbols
+    "its1", "its2", "co2", "no3", "nh4", "so4", "po4", "dna", "rna",
+    "pcr", "atp", "adp", "nad", "fad", "hplc", "lcms", "nmr", "sds",
+    "page", "elisa", "spss", "sem", "tem", "gcms",
+    # software / database names frequently capitalised in abstracts
+    "pfam", "kegg", "blast", "uniprot", "genbank", "trinity", "spades",
+    "megahit", "iqtree", "raxml", "mafft", "hmmer", "samtools", "bowtie",
+    "hisat", "stringtie", "deseq", "edger", "limma", "cytoscape", "cluego",
+}
+
+def extract_gene_mentions(text, title=""):
+    """
+    Extract (gene_name, category) mentions from raw (original-case) text.
+
+    Generic symbol patterns are matched case-sensitively and filtered through
+    GENE_STOPWORDS; curated category patterns (development, mating, ...) are
+    matched case-insensitively. Returns a set of (name, category) tuples,
+    deduplicated on the lowercased name.
+    """
+    found = {}
+
+    def _add(token, gene_cat):
+        token = token.strip()
+        if len(token) < 3 or len(token) > 20:
+            return
+        key = token.lower()
+        if key in GENE_STOPWORDS:
+            return
+        found.setdefault(key, (token, gene_cat))
+
+    for pattern, gene_cat in GENE_SYMBOL_PATTERNS:
+        for match in re.finditer(pattern, text):
+            _add(match.group(0), gene_cat)
+
+    for pattern, gene_cat in GENE_PATTERNS:
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            _add(match.group(0), gene_cat)
+
+    return set(found.values())
+
+
+# ── EXPANDED curated gene patterns ──
 GENE_PATTERNS = [
-    # Named genes (broad fungal)
-    (r'\b([a-z]{3}[A-Z0-9][a-zA-Z0-9]?)\b', 'Named_gene'),  # Standard gene symbol pattern
     # Development
     (r'\b(brlA|abaA|wetA|fluG|flb[A-E]|stuA|medA|rodA|dewA|con-[0-9]+|nsd[CD]|nosA|ganB|sfaD)\b', 'Development'),
     # Mating/Sexual
@@ -42,7 +129,8 @@ GENE_PATTERNS = [
     (r'\b(ABC transporter|MFS transporter|MDR[0-9]*|PDR[0-9]*|CDR[0-9]*|SNQ2|YCF1|BPT1|YBT1|VMR1|NFT1|apt1|ptr2|gap1|mep[123]|amt[123]|aquaporin|AQY[12])\b', 'Transport'),
     # Virulence
     (r'\b(capsule|melanin|laccase|phospholipase[BC]|PLB1|urease|URE1|superoxide dismutase|SOD[12]|catalase|CAT[1-9]|cAMP|PKA|calcineurin|cna1|cnb1|crz1|HOG|RIM101|PAC|rim101|pacC)\b', 'Virulence'),
-    # Autophagy/Proteostasis    (r'\b(autophagy|atg[1-9][0-9]?|proteasome|ubiquitin|pre[1-9]|pup[123]|rpn[0-9]+|rpt[0-9]+|apoptosis|metacaspase|mca[12]|nuc1|aif1|ndi1)\b', 'Proteostasis'),
+    # Autophagy/Proteostasis
+    (r'\b(autophagy|atg[1-9][0-9]?|proteasome|ubiquitin|pre[1-9]|pup[123]|rpn[0-9]+|rpt[0-9]+|apoptosis|metacaspase|mca[12]|nuc1|aif1|ndi1)\b', 'Proteostasis'),
     # Epigenetics
     (r'\b(histone acetyltransferase|histone deacetylase|HDAC|GCN5|SAS[23]|ESA1|SIR2|HST[1-4]|RPD3|HOS[1-4]|HDA[1-9]|methyltransferase|SET[1-9]|COMPASS|PRC2|heterochromatin|HP1|swi6|clr4|dim-5|kmt[1-9])\b', 'Epigenetics'),
     # Metabolism
@@ -86,7 +174,8 @@ QUERIES = [
     # Stress & Metabolism
     ("(fungi) AND (oxidative stress response OR antioxidant enzyme)", "Stress", 10),
     ("(Basidiomycota) AND (primary metabolism OR glycolysis OR respiration)", "Metabolism", 5),
-    # Transport    ("(fungal) AND (membrane transporter OR ABC transporter OR MFS)", "Transport", 10),
+    # Transport
+    ("(fungal) AND (membrane transporter OR ABC transporter OR MFS)", "Transport", 10),
     # Omics/Tech
     ("(Basidiomycota) AND (transcriptome OR RNA-seq OR proteomics)", "Omics", 10),
     ("(Basidiomycota) AND (CRISPR OR gene knockout OR transformation)", "Methods", 5),
@@ -130,7 +219,8 @@ def mine_papers(max_per_query=2000, db_path=f"{DC_DIR}/massive_literature_kg.db"
 
                     for paper in papers:
                         pmid = paper.get('pmid', '')
-                        if not pmid or pmid in all_pmids: continue                        all_pmids.add(pmid)
+                        if not pmid or pmid in all_pmids: continue
+                        all_pmids.add(pmid)
                         papers_found += 1
 
                         title = (paper.get('title', '') or '')[:300]
@@ -148,17 +238,15 @@ def mine_papers(max_per_query=2000, db_path=f"{DC_DIR}/massive_literature_kg.db"
                                                ensure_ascii=False), pmid))
                         stats['Publication'] += 1
 
-                        # Gene extraction
-                        text = (title + " " + abstract).lower()
-                        genes_found = set()
-                        for pattern, gene_cat in GENE_PATTERNS:
-                            for match in re.finditer(pattern, text, re.IGNORECASE):
-                                gname = match.group(0).lower()
-                                if len(gname) < 3 or len(gname) > 20: continue
-                                genes_found.add((gname, gene_cat))
+                        # Gene extraction (original case preserved for matching:
+                        # the generic symbol pattern is case-sensitive and
+                        # stopword-filtered; curated patterns match case-insensitively)
+                        text = title + " " + abstract
+                        genes_found = extract_gene_mentions(text, title)
 
                         for gname, gene_cat in genes_found:
-                            gid = f"GENE_{hashlib.md5(gname.encode()).hexdigest()[:12]}"
+                            gname_key = gname.lower()
+                            gid = f"GENE_{hashlib.md5(gname_key.encode()).hexdigest()[:12]}"
                             db.execute("INSERT OR IGNORE INTO nodes VALUES(?,?,?,?,?,?,?)",
                                        (gid, 'Gene', gname, 'Basidiomycota', gene_cat,
                                         '{"extraction":"regex"}', pmid))
@@ -174,7 +262,8 @@ def mine_papers(max_per_query=2000, db_path=f"{DC_DIR}/massive_literature_kg.db"
                 break
 
         db.commit()
-        elapsed = time.time() - t0        print(f"{papers_found} papers (total: {total_papers:,} in {elapsed:.0f}s)")
+        elapsed = time.time() - t0
+        print(f"{papers_found} papers (total: {total_papers:,} in {elapsed:.0f}s)")
 
     db.commit()
     elapsed = time.time() - t0

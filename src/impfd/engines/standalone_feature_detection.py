@@ -42,7 +42,8 @@ for fp in mzml_files:
     bn = os.path.basename(fp)
     bn = re.sub(r'\.(mzML|mzml)$', '', bn)
     # Strip ion mode prefix
-    sid = re.sub(rf'^{ION_MODE}[-_]', '', bn)    sample_ids.append(sid)
+    sid = re.sub(rf'^{ION_MODE}[-_]', '', bn)
+    sample_ids.append(sid)
 
 print(f"[{ION_MODE}] Samples: {sample_ids}")
 
@@ -86,6 +87,7 @@ all_peaks.sort(key=lambda x: x[0])
 bins = []  # list of {mz, rt, intensities: [0]*n_samples, sample_present: set()}
 bin_mz_start = all_peaks[0][0]
 bin_peaks_in_range = []
+
 for mz, rt, intensity, sidx in all_peaks:
     ppm_diff = (mz - bin_mz_start) / max(bin_mz_start, 1e-9) * 1e6
     if ppm_diff <= MASS_ERROR_PPM:
@@ -130,7 +132,8 @@ for mz, rt, intensity, sidx in all_peaks:
                     bins.append({
                         'mz': mz_sum / len(rt_group),
                         'rt': rt_sum / len(rt_group),
-                        'intensities': intensities,                        'n_samples': len(samples_present)
+                        'intensities': intensities,
+                        'n_samples': len(samples_present)
                     })
         # Start new m/z bin
         bin_mz_start = mz

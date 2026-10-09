@@ -14,6 +14,10 @@ Pipeline:
 
 This is TRUE spectral matching, not just m/z lookup.
 The original workflow skipped fragment peaks (elif in_peaks: pass) — this does NOT.
+
+Identification levels: level 2 = real MS2 spectral cosine match. The m/z-only
+fallback (no MS2 available) is reported at level 4 with a "putative class only"
+note (no fragment verification).
 """
 import os, sys, re, glob, bisect, json
 import numpy as np
@@ -42,7 +46,8 @@ FUNGAL_CLASSES = {
     "NRP":             ["nonribosomal","cyclosporin","gliotoxin","siderophore",
                         "echinocandin","peptaibol","beauvericin","enniatin"],
     "Alkaloid":        ["alkaloid","ergot","indole","psilocybin","lysergic",
-                        "chaetoglobosin","cytochalasin"],    "Amino acid":      ["glycine","alanine","serine","threonine","valine","leucine",
+                        "chaetoglobosin","cytochalasin"],
+    "Amino acid":      ["glycine","alanine","serine","threonine","valine","leucine",
                         "isoleucine","proline","phenylalanine","tyrosine","tryptophan",
                         "histidine","lysine","arginine","glutamate","glutamine"],
     "Lipid":           ["lipid","fatty acid","phospholipid","sphingolipid","ceramide",
@@ -87,6 +92,7 @@ for dbf in db_files:
     peaks = []
     count = 0
     skipped_no_mz = 0
+
     with open(dbf, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
@@ -130,7 +136,8 @@ for dbf in db_files:
                         except ValueError:
                             in_peaks = True  # might be "BEGIN IONS" like marker
 
-            # MSP format            else:
+            # MSP format
+            else:
                 if not line:
                     if cur and peaks:
                         pm = cur.get("PRECURSORMZ", cur.get("PRECURSOR_MZ",
@@ -174,7 +181,8 @@ for dbf in db_files:
         pm = cur.get("PRECURSORMZ", cur.get("PRECURSOR_MZ", "0")).split()[0]
         try:
             mz_val = float(pm)
-            if mz_val > 0:                ints = np.array([p[1] for p in peaks], dtype=float)
+            if mz_val > 0:
+                ints = np.array([p[1] for p in peaks], dtype=float)
                 if ints.max() > 0: ints /= ints.max()
                 library.append({"mz": mz_val, "name": cur.get("NAME","Unknown"),
                                 "formula": cur.get("FORMULA",""),
@@ -218,7 +226,8 @@ print(f"mzML files: {len(mzml_files)}")
 all_ms2 = defaultdict(list)  # {precursor_bin_mz: [(fragments, sample_id, rt), ...]}
 
 for i, fp in enumerate(mzml_files):
-    bn = os.path.basename(fp)    sid = re.sub(rf'^{ION_MODE}[-_]', '', re.sub(r'\.(mzML|mzml)$', '', bn, flags=re.I))
+    bn = os.path.basename(fp)
+    sid = re.sub(rf'^{ION_MODE}[-_]', '', re.sub(r'\.(mzML|mzml)$', '', bn, flags=re.I))
     ms2_count = 0
 
     try:
@@ -263,6 +272,7 @@ for i, fp in enumerate(mzml_files):
 
     if (i+1) % 5 == 0 or i == 0:
         print(f"  [{i+1}/{len(mzml_files)}] {sid}: {ms2_count} MS2 spectra")
+
 total_ms2 = sum(len(v) for v in all_ms2.values())
 print(f"\nTotal MS2 spectra extracted: {total_ms2}")
 print(f"Unique precursor bins: {len(all_ms2)}")
@@ -275,42 +285,35 @@ def cosine_similarity(exp_frags, ref_frags, frag_ppm=FRAG_PPM):
     Compute cosine similarity between experimental and reference MS2 spectra.
     Matches fragment peaks within frag_ppm tolerance.
 
-    Returns: (cosine_score, num_matched_peaks, total_exp_peaks, total_ref_peaks)
+    Scoring:
+      - matched reference peaks are aligned to the experimental spectrum and
+        contribute to the dot product;
+      - UNMATCHED experimental peaks are penalized by adding their intensity
+        energy to the experimental norm (they contribute nothing to the dot
+        product), so extra unexplained peaks lower the score;
+      - the match count is one-way (number of matched REFERENCE peaks).
+
+    Returns: (cosine_score, num_matched_ref_peaks, total_exp_peaks, total_ref_peaks)
     """
     if not exp_frags or not ref_frags:
         return 0.0, 0, len(exp_frags), len(ref_frags)
 
-    # Build aligned intensity vectors
-    # For each experimental fragment, find best-matching reference fragment within ppm
-    exp_mz  = np.array([f[0] for f in exp_frags])
-    exp_int = np.array([f[1] for f in ref_frags])  # Wait, this should be ref_frags for ref intensities...
-
-    # Vector-based approach: for each ref fragment, find closest exp fragment
     ref_mz  = np.array([f[0] for f in ref_frags])
     ref_int = np.array([f[1] for f in ref_frags])
     exp_mz_arr  = np.array([f[0] for f in exp_frags])
     exp_int_arr = np.array([f[1] for f in exp_frags])
 
-    # Align: for each reference peak, find intensity in experimental
+    # Align: for each reference peak, find the most intense experimental peak within ppm
     aligned_exp = np.zeros(len(ref_frags))
     aligned_ref = ref_int.copy()
 
     for j, (rmz, rint) in enumerate(ref_frags):
-        # Find experimental peaks within ppm tolerance
         delta = rmz * frag_ppm / 1e6
         mask = (exp_mz_arr >= rmz - delta) & (exp_mz_arr <= rmz + delta)
         if mask.any():
-            # Take the most intense matching peak
             aligned_exp[j] = exp_int_arr[mask].max()
 
-    # Also consider unmatched experimental peaks
-    for i, (emz, eint) in enumerate(exp_frags):
-        delta = emz * frag_ppm / 1e6
-        mask = (ref_mz >= emz - delta) & (ref_mz <= emz + delta)        if not mask.any():
-            # This experimental peak has no match — penalize
-            pass
-
-    # Cosine similarity
+    # Cosine similarity over the aligned vectors
     dot = np.dot(aligned_exp, aligned_ref)
     norm_exp = np.linalg.norm(aligned_exp)
     norm_ref = np.linalg.norm(aligned_ref)
@@ -318,16 +321,23 @@ def cosine_similarity(exp_frags, ref_frags, frag_ppm=FRAG_PPM):
     if norm_exp == 0 or norm_ref == 0:
         return 0.0, 0, len(exp_frags), len(ref_frags)
 
-    cosine = dot / (norm_exp * norm_ref)
-
-    # Count matched peaks (bidirectional)
-    matched = 0
-    for emz, _ in exp_frags:
+    # Penalty: unmatched experimental peaks add their energy to the
+    # experimental norm (real penalty — replaces the previous no-op loop).
+    unmatched_energy = 0.0
+    for emz, eint in exp_frags:
         delta = emz * frag_ppm / 1e6
-        if np.any((ref_mz >= emz - delta) & (ref_mz <= emz + delta)):
-            matched += 1
+        if not np.any((ref_mz >= emz - delta) & (ref_mz <= emz + delta)):
+            unmatched_energy += float(eint) ** 2
+    norm_exp_penalized = np.sqrt(norm_exp ** 2 + unmatched_energy)
+    if norm_exp_penalized == 0:
+        return 0.0, 0, len(exp_frags), len(ref_frags)
 
-    return cosine, matched, len(exp_frags), len(ref_frags)
+    cosine = dot / (norm_exp_penalized * norm_ref)
+
+    # One-way match count: number of matched reference peaks
+    matched = int(np.count_nonzero(aligned_exp))
+
+    return float(cosine), matched, len(exp_frags), len(ref_frags)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -351,6 +361,7 @@ mz_only_fallback = 0
 for i, (_, row) in enumerate(ft.iterrows()):
     if (i + 1) % 250 == 0:
         print(f"  {i+1}/{len(ft)}... (MS2: {ms2_matched}, fallback: {mz_only_fallback})")
+
     feat_mz = row["mz"]
     feat_rt = row.get("rt", 0)
 
@@ -395,6 +406,7 @@ for i, (_, row) in enumerate(ft.iterrows()):
                         "ref_peaks": n_ref,
                         "ppm_error": round(abs(feat_mz - entry["mz"]) / max(entry["mz"], 1e-9) * 1e6, 2)
                     })
+
             # Sort by cosine similarity (descending)
             best_matches.sort(key=lambda x: -x["cosine"])
 
@@ -438,7 +450,8 @@ for i, (_, row) in enumerate(ft.iterrows()):
             best_ppm = dppm; best = e
 
     if best:
-        mz_only_fallback += 1        cls = classify(best["name"])
+        mz_only_fallback += 1
+        cls = classify(best["name"])
         annotations.append({
             "feature_id": row["feature_id"],
             "mz": feat_mz, "rt": feat_rt,
@@ -449,8 +462,11 @@ for i, (_, row) in enumerate(ft.iterrows()):
             "cosine_similarity": np.nan,
             "matched_peaks": 0,
             "ppm_error": round(best_ppm, 2),
-            "identification_level": 3,
+            # m/z-only: no MS2 verification → level 4; the candidate name is
+            # reported as a putative class-level hint only.
+            "identification_level": 4,
             "method": "mz_only",
+            "annotation_note": "putative class only (accurate-mass match; no MS2)",
             "metabolite_class": ";".join(cls),
             "ion_mode": ION_MODE
         })
@@ -482,7 +498,8 @@ ann_df.to_csv(out_path, index=False)
 
 # Also write a combined annotated feature table
 ft_ann = ft.merge(
-    ann_df[["feature_id","matched_name","matched_formula","inchikey",             "cosine_similarity","identification_level","metabolite_class","method"]],
+    ann_df[["feature_id","matched_name","matched_formula","inchikey",
+             "cosine_similarity","identification_level","metabolite_class","method"]],
     on="feature_id", how="left"
 )
 ft_ann_path = os.path.join(OUTPUT_DIR, "features", "feature_table_annotated.csv")
@@ -493,9 +510,11 @@ print(f"\n{'='*60}")
 print(f"IDENTIFICATION SUMMARY [{ION_MODE}]")
 print(f"{'='*60}")
 print(f"  Total features:       {len(ft)}")
-print(f"  MS2 cosine matched:   {ms2_matched} ({100*ms2_matched/len(ft):.1f}%)")
-print(f"  m/z-only fallback:    {mz_only_fallback} ({100*mz_only_fallback/len(ft):.1f}%)")
+print(f"  MS2 cosine matched (level 2): {ms2_matched} ({100*ms2_matched/len(ft):.1f}%)")
+print(f"  m/z-only fallback (level 4, putative class only — no MS2): "
+      f"{mz_only_fallback} ({100*mz_only_fallback/len(ft):.1f}%)")
 print(f"  Unmatched (level 4):  {ms2_missed} ({100*ms2_missed/len(ft):.1f}%)")
+print(f"  Total level 4:        {int((ann_df['identification_level'] == 4).sum())}")
 n_inchikey = (ann_df["inchikey"] != "").sum()
 print(f"  With InChIKey:        {n_inchikey}")
 print(f"  Annotations:          {out_path}")

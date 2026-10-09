@@ -42,7 +42,8 @@ cat("Output:", fig_dir, "\n")
 
 # ── Load data ──
 gene_expr <- read.csv(GENE_CSV, row.names = 1, check.names = FALSE)
-meta_abund <- read.csv(META_CSV, row.names = 1, check.names = FALSE)metadata <- read.csv(METADATA, stringsAsFactors = FALSE)
+meta_abund <- read.csv(META_CSV, row.names = 1, check.names = FALSE)
+metadata <- read.csv(METADATA, stringsAsFactors = FALSE)
 stages <- sort(unique(metadata$TimePoint))
 stage_letters <- LETTERS[stages + 1]
 stage_labels <- stage_letters
@@ -86,7 +87,8 @@ KEGG_PATHWAYS <- list(
       list("PEP→Pyruvate",     c("K00873"), c("PEP","ADP"), c("pyruvate","ATP")),
       list("Pyruvate→AcetylCoA", c("K00161","K00162"), c("pyruvate","NAD+"), c("acetyl-CoA","NADH"))
     )
-  ),  "TCA" = list(
+  ),
+  "TCA" = list(
     name = "Citrate Cycle (TCA Cycle)",
     steps = list(
       list("AcCoA+OAA→Citrate", c("K01647"), c("acetyl-CoA","oxaloacetate"), c("citrate")),
@@ -130,7 +132,8 @@ KEGG_PATHWAYS <- list(
       list("Ste7→Fus3/Kss1",     c("K04371","K04407"), c("Ste7-P","ATP"), c("Fus3-P")),
       list("MAPK→Ste12 (TF)",    c("K11217","K06200"), c("Fus3-P"), c("Ste12-P")),
       list("TF→Target genes",    c("K07913","K12732","K12733","K12734"), c("Ste12-P"), c("mating/pheromone genes"))
-    )  ),
+    )
+  ),
   "CellCycle" = list(
     name = "Cell Cycle",
     steps = list(
@@ -175,6 +178,7 @@ get_mets_for_step <- function(keywords) {
 # ═══════════════════════════════════════════════════════════════════════
 generate_pathway_figure <- function(pw_key, pw_data) {
   cat(sprintf("\n  %s: %s\n", pw_key, pw_data$name))
+
   # Collect valid steps
   valid_steps <- list()
   for (step in pw_data$steps) {
@@ -218,7 +222,8 @@ generate_pathway_figure <- function(pw_key, pw_data) {
     eq_text <- paste0(
       paste(s$substrates[1:min(2, length(s$substrates))], collapse = " + "),
       "\n  ↓  \n",
-      paste(s$products[1:min(2, length(s$products))], collapse = " + ")    )
+      paste(s$products[1:min(2, length(s$products))], collapse = " + ")
+    )
     grob_eq <- textGrob(eq_text,
       gp = gpar(fontsize = 6.5, col = "#333333", lineheight = 1.3),
       just = "center"
@@ -262,7 +267,8 @@ generate_pathway_figure <- function(pw_key, pw_data) {
       ht2 <- Heatmap(mz,
         name = "Z", col = col_fun2,
         cluster_rows = TRUE, cluster_columns = FALSE,
-        show_row_names = TRUE, show_column_names = TRUE,        row_names_gp = gpar(fontsize = 6),
+        show_row_names = TRUE, show_column_names = TRUE,
+        row_names_gp = gpar(fontsize = 6),
         column_names_gp = gpar(fontsize = 6),
         row_title = paste0(length(s$mets), " metabolites"),
         row_title_gp = gpar(fontsize = 7, fontface = "bold"),
@@ -306,7 +312,8 @@ generate_pathway_figure <- function(pw_key, pw_data) {
     step_grobs[[i]] <- g_step
   }
 
-  # ── Compose all steps ──  title_grob <- textGrob(
+  # ── Compose all steps ──
+  title_grob <- textGrob(
     pw_data$name,
     gp = gpar(fontsize = 15, fontface = "bold", col = nature_pal[1])
   )
@@ -351,6 +358,7 @@ cascade_data <- cascade_data %>%
   group_by(Pathway) %>%
   mutate(ActivityZ = scale(Activity)) %>%
   ungroup()
+
 p_cascade <- ggplot(cascade_data, aes(x = Stage, y = ActivityZ,
                                        color = Pathway, group = Pathway)) +
   geom_line(linewidth = 1.4, alpha = 0.9) +

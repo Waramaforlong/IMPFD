@@ -42,7 +42,8 @@ if (length(missing) > 0) {
     install.packages("BiocManager", repos = "https://cloud.r-project.org")
   # Bioc packages
   bioc_pkgs <- intersect(missing, c("ropls","ComplexHeatmap","EnhancedVolcano","mixOmics"))
-  cran_pkgs <- setdiff(missing, bioc_pkgs)  if (length(cran_pkgs))
+  cran_pkgs <- setdiff(missing, bioc_pkgs)
+  if (length(cran_pkgs))
     install.packages(cran_pkgs, repos = "https://cloud.r-project.org", quiet = TRUE)
   if (length(bioc_pkgs))
     BiocManager::install(bioc_pkgs, update = FALSE, ask = FALSE)
@@ -86,7 +87,8 @@ theme_pub <- function(base_size = 11) {
       legend.text      = element_text(size = rel(0.85)),
       legend.background = element_rect(fill = "transparent"),
       plot.title       = element_text(size = rel(1.3), face = "bold",
-                                      hjust = 0, margin = margin(t=0, r=0, b=8, l=0, unit="pt")),      plot.subtitle    = element_text(size = rel(0.95), colour = "grey40",
+                                      hjust = 0, margin = margin(t=0, r=0, b=8, l=0, unit="pt")),
+      plot.subtitle    = element_text(size = rel(0.95), colour = "grey40",
                                       hjust = 0, margin = margin(t=0, r=0, b=6, l=0, unit="pt")),
       strip.background = element_rect(fill = "grey95", colour = NA),
       strip.text       = element_text(face = "bold", size = rel(0.9)),
@@ -130,7 +132,8 @@ cat(sprintf("[INFO] %d metabolites × %d samples (%d groups)\n",
 
 ###############################################################################
 #  1. PCA ANALYSIS
-###############################################################################cat("\n══════  1. PCA  ══════\n")
+###############################################################################
+cat("\n══════  1. PCA  ══════\n")
 
 pca_res <- prcomp(t(mat), center = FALSE, scale. = FALSE)
 # data is already centred & scaled
@@ -174,7 +177,8 @@ save_plot(p_scree, "PCA_scree_plot", 6, 4.5, "PCA")
 
 # ── 1c. 3-D PCA (interactive HTML) ──
 pca3d_html <- file.path(outdir, "PCA", "PCA_3D_interactive.html")
-if (requireNamespace("plotly", quietly = TRUE)) {  library(plotly)
+if (requireNamespace("plotly", quietly = TRUE)) {
+  library(plotly)
   fig3d <- plot_ly(pca_df, x = ~PC1, y = ~PC2, z = ~PC3,
                    color = ~Group, colors = pal,
                    type = "scatter3d", mode = "markers",
@@ -218,6 +222,7 @@ cat("\n══════  2. OPLS-DA  ══════\n")
 ## ── 2a. Global multiclass PLS-DA (ropls) ──
 plsda_mod <- opls(t(mat), grp_fac, predI = 2, orthoI = NA,
                   fig.pdfC = "none", info.txtC = "none")
+
 # Score plot
 plsda_sc <- data.frame(
   T1 = getScoreMN(plsda_mod)[, 1],
@@ -262,7 +267,8 @@ for (pr in pairs) {
     p_sc <- ggplot(sc_df, aes(Tp, To, colour = Group, fill = Group)) +
       stat_ellipse(geom = "polygon", alpha = 0.10, level = 0.95) +
       geom_point(size = 3, shape = 21, stroke = 0.5,
-                 aes(fill = Group), colour = "white") +      scale_colour_manual(values = pal[pr]) +
+                 aes(fill = Group), colour = "white") +
+      scale_colour_manual(values = pal[pr]) +
       scale_fill_manual(values = pal[pr]) +
       labs(x = "Predictive t[1]", y = "Orthogonal t[1]",
            title = paste0("OPLS-DA: ", tag),
@@ -292,9 +298,11 @@ for (pr in pairs) {
     save_plot(p_vip, paste0("OPLSDA_VIP_", tag), 7, 7.5, "OPLSDA")
 
     # ── Permutation test (200 iterations) ──
+    # Randomised permutation of the REAL group labels: a legitimate permutation
+    # test (not synthetic data). The seed is fixed for reproducibility only.
     set.seed(42)
     n_perm  <- 200
-    r2_perm <- q2_perm <- numeric(n_perm)
+    r2_perm <- q2_perm <- corr_perm <- numeric(n_perm)
     r2_orig <- mod@summaryDF$`R2Y(cum)`
     q2_orig <- mod@summaryDF$`Q2(cum)`
 
@@ -306,17 +314,17 @@ for (pr in pairs) {
         error = function(e) NULL)
       if (!is.null(pm)) {
         r2_perm[i] <- pm@summaryDF$`R2Y(cum)`
-        q2_perm[i] <- pm@summaryDF$`Q2(cum)`      } else {
-        r2_perm[i] <- NA; q2_perm[i] <- NA
+        q2_perm[i] <- pm@summaryDF$`Q2(cum)`
+        # x-axis value MUST come from the SAME permutation used to fit the model
+        corr_perm[i] <- cor(as.numeric(sub_grp), as.numeric(perm_y))
+      } else {
+        r2_perm[i] <- NA; q2_perm[i] <- NA; corr_perm[i] <- NA
       }
     }
 
-    cor_vec <- sapply(seq_len(n_perm), function(i) {
-      cor(as.numeric(sub_grp), as.numeric(sample(sub_grp)))^2
-    })
-    # Add original point
+    # Original point sits at correlation = 1 (its own Y vector)
     perm_df <- data.frame(
-      Correlation = c(cor_vec, cor(as.numeric(sub_grp), as.numeric(sub_grp))^2),
+      Correlation = c(corr_perm, 1),
       R2Y = c(r2_perm, r2_orig),
       Q2  = c(q2_perm, q2_orig),
       Type = c(rep("Permuted", n_perm), "Original")
@@ -350,7 +358,8 @@ for (pr in pairs) {
       geom_point(aes(colour = VIP), size = 1.8, alpha = 0.8) +
       scale_colour_viridis_c(option = "plasma", direction = -1) +
       geom_text_repel(
-        data = filter(s_df, VIP > quantile(VIP, 0.95)),        aes(label = Metabolite), size = 2.2, max.overlaps = 15
+        data = filter(s_df, VIP > quantile(VIP, 0.95)),
+        aes(label = Metabolite), size = 2.2, max.overlaps = 15
       ) +
       labs(x = "p(cov)[1]", y = "p(corr)[1]",
            title = paste0("S-Plot – ", tag)) +
@@ -394,7 +403,8 @@ hm <- Heatmap(mat50,
   top_annotation   = col_anno,
   show_row_names   = TRUE,
   row_names_gp     = gpar(fontsize = 6),
-  column_names_gp  = gpar(fontsize = 7),  clustering_distance_rows    = "euclidean",
+  column_names_gp  = gpar(fontsize = 7),
+  clustering_distance_rows    = "euclidean",
   clustering_distance_columns = "euclidean",
   clustering_method_rows      = "ward.D2",
   clustering_method_columns   = "ward.D2",
@@ -438,7 +448,8 @@ for (pr in consec_pairs) {
   ) %>% mutate(
     Regulation = case_when(
       log2FC >  1 & padj < 0.05 ~ "Up",
-      log2FC < -1 & padj < 0.05 ~ "Down",      TRUE                       ~ "NS"
+      log2FC < -1 & padj < 0.05 ~ "Down",
+      TRUE                       ~ "NS"
     )
   )
   volc_results[[tag]] <- volc_df
@@ -482,7 +493,8 @@ ml_data <- data.frame(Group = grp_fac, t(mat), check.names = TRUE)
 set.seed(2024)
 rf_mod <- randomForest(Group ~ ., data = ml_data, ntree = 1000, importance = TRUE)
 imp_df <- data.frame(
-  Metabolite = rownames(importance(rf_mod)),  MeanDecreaseAccuracy = importance(rf_mod)[, "MeanDecreaseAccuracy"],
+  Metabolite = rownames(importance(rf_mod)),
+  MeanDecreaseAccuracy = importance(rf_mod)[, "MeanDecreaseAccuracy"],
   MeanDecreaseGini     = importance(rf_mod)[, "MeanDecreaseGini"]
 ) %>% arrange(desc(MeanDecreaseAccuracy))
 
@@ -526,6 +538,7 @@ cat(sprintf("  Consensus key metabolites (RF ∩ LASSO): %d\n", length(key_metab
 
 write_csv(data.frame(Key_Metabolite = key_metab_orig),
           file.path(outdir, "ML", "key_metabolites_consensus.csv"))
+
 # ── 4d. Heatmap of consensus key metabolites ──
 if (length(key_metab_orig) >= 3) {
   km_mat <- mat[meta_ids %in% key_metab_orig, ]
@@ -570,7 +583,8 @@ cat("[OK] Machine learning figures saved.\n")
 
 ###############################################################################
 #  5. METABOLITE NAME CLEANING + PUBCHEM ANNOTATION
-###############################################################################cat("\n══════  5. Metabolite Annotation (PubChem)  ══════\n")
+###############################################################################
+cat("\n══════  5. Metabolite Annotation (PubChem)  ══════\n")
 
 # ── 5a. Clean names ──
 clean_name <- function(x) {
@@ -614,7 +628,8 @@ query_pubchem <- function(name, retries = 3) {
   }
 }
 
-cat("  Querying PubChem (this may take a few minutes)...\n")pb_results <- lapply(seq_len(nrow(anno)), function(i) {
+cat("  Querying PubChem (this may take a few minutes)...\n")
+pb_results <- lapply(seq_len(nrow(anno)), function(i) {
   if (i %% 50 == 0) cat(sprintf("    %d / %d\n", i, nrow(anno)))
   res <- query_pubchem(anno$CleanName[i])
   Sys.sleep(0.25)   # respect rate limits
@@ -658,7 +673,8 @@ cat("  Mapping CID → KEGG compound IDs...\n")
 anno$KEGG_ID <- sapply(anno$CID, function(c) {
   res <- cid_to_kegg(c)
   Sys.sleep(0.3)
-  res}, USE.NAMES = FALSE)
+  res
+}, USE.NAMES = FALSE)
 
 n_kegg <- sum(!is.na(anno$KEGG_ID))
 cat(sprintf("  KEGG mapped: %d compounds\n", n_kegg))
@@ -702,7 +718,8 @@ kegg_to_pathway <- function(kegg_id) {
     data.frame(KEGG_ID = kegg_id, Pathway_ID = NA, Pathway_Name = NA))
 }
 
-cat("  Querying KEGG pathways...\n")kegg_ids_valid <- unique(anno$KEGG_ID[!is.na(anno$KEGG_ID)])
+cat("  Querying KEGG pathways...\n")
+kegg_ids_valid <- unique(anno$KEGG_ID[!is.na(anno$KEGG_ID)])
 pw_list <- lapply(kegg_ids_valid, function(kid) {
   res <- kegg_to_pathway(kid)
   Sys.sleep(0.35)
@@ -732,30 +749,74 @@ p_enrich <- ggplot(pw_count, aes(n, Pathway_Name)) +
        subtitle = "Top 25 pathways by metabolite count")
 save_plot(p_enrich, "KEGG_enrichment_barplot", 9, 8, "Enrichment")
 
-# ── 6d. Dot-plot style enrichment (if p-value available, use hypergeometric) ──
-# Simple enrichment p-value: hypergeometric test
+# ── 6d. Over-representation analysis (hypergeometric test) ──
+# Standard ORA: the "selected" set is the set of significantly altered
+# metabolites (from the volcano contrasts above), the background/universe is
+# every KEGG-annotated metabolite in this experiment, and each pathway's size
+# is its number of metabolites inside that universe.
+#   phyper(hits - 1, pathway_size, universe - pathway_size, n_selected,
+#          lower.tail = FALSE)
 total_metabolites <- nrow(anno)
 total_kegg        <- sum(!is.na(anno$KEGG_ID))
 
-pw_enrich_stats <- enrich_df %>%
-  count(Pathway_ID, Pathway_Name) %>%
-  mutate(
-    pvalue = phyper(n - 1, total_kegg, total_metabolites - total_kegg,
-                    n, lower.tail = FALSE),
-    neg_log10p = -log10(pvalue),
-    Rich_Factor = n / total_kegg
-  ) %>%
-  arrange(pvalue) %>% head(25) %>%
-  mutate(Pathway_Name = fct_reorder(Pathway_Name, neg_log10p))
-p_dot_enrich <- ggplot(pw_enrich_stats,
-                       aes(Rich_Factor, Pathway_Name, size = n,
-                           colour = neg_log10p)) +
-  geom_point() +
-  scale_colour_viridis_c(option = "plasma", name = expression(-log[10]~italic(p))) +
-  scale_size_continuous(range = c(2, 8), name = "Count") +
-  labs(x = "Rich Factor", y = NULL,
-       title = "KEGG Pathway Enrichment – Dot Plot")
-save_plot(p_dot_enrich, "KEGG_enrichment_dotplot", 9, 7.5, "Enrichment")
+universe_kegg <- unique(enrich_df$KEGG_ID)
+universe_kegg <- universe_kegg[!is.na(universe_kegg)]
+n_universe    <- length(universe_kegg)
+
+sig_ids <- unique(unlist(lapply(volc_results, function(d) {
+  d$Metabolite[!is.na(d$Regulation) & d$Regulation != "NS"]
+})))
+# map metabolite ids -> KEGG ids through the annotation table
+sig_kegg   <- unique(anno$KEGG_ID[anno$Original %in% sig_ids & !is.na(anno$KEGG_ID)])
+n_selected <- length(intersect(sig_kegg, universe_kegg))
+
+if (n_universe == 0 || n_selected == 0) {
+  cat(sprintf(paste0("  [skip] KEGG over-representation analysis -- skipped: requires ",
+                     "significant KEGG-annotated metabolites (universe=%d, selected=%d)\n"),
+              n_universe, n_selected))
+  pw_enrich_stats <- NULL
+} else {
+  pw_sizes <- enrich_df %>%
+    filter(!is.na(KEGG_ID), KEGG_ID %in% universe_kegg) %>%
+    group_by(Pathway_ID, Pathway_Name) %>%
+    summarise(pathway_size = n_distinct(KEGG_ID),
+              hits = n_distinct(KEGG_ID[KEGG_ID %in% sig_kegg]),
+              .groups = "drop") %>%
+    mutate(
+      n_selected   = n_selected,
+      universe     = n_universe,
+      fold_enrich  = ifelse(pathway_size > 0 & n_selected > 0,
+                            (hits / n_selected) / (pathway_size / n_universe),
+                            NA_real_),
+      Rich_Factor  = ifelse(pathway_size > 0, hits / pathway_size, NA_real_),
+      pvalue       = phyper(hits - 1, pathway_size, n_universe - pathway_size,
+                            n_selected, lower.tail = FALSE),
+      padj         = p.adjust(pvalue, method = "BH"),
+      neg_log10p   = -log10(pmax(padj, .Machine$double.xmin))
+    ) %>%
+    arrange(pvalue)
+
+  write_csv(pw_sizes, file.path(outdir, "Enrichment", "KEGG_ORA_stats.csv"))
+
+  pw_enrich_stats <- pw_sizes %>% head(25) %>%
+    mutate(Pathway_Name = fct_reorder(Pathway_Name, neg_log10p))
+
+  if (all(pw_enrich_stats$hits == 0)) {
+    cat("  [skip] KEGG dot plot -- skipped: requires pathways overlapped by the selected metabolites\n")
+  } else {
+    p_dot_enrich <- ggplot(pw_enrich_stats,
+                           aes(Rich_Factor, Pathway_Name, size = hits,
+                               colour = neg_log10p)) +
+      geom_point() +
+      scale_colour_viridis_c(option = "plasma", name = expression(-log[10]~italic(adj.p))) +
+      scale_size_continuous(range = c(2, 8), name = "Hits") +
+      labs(x = "Rich Factor (hits / pathway size)", y = NULL,
+           title = "KEGG Pathway Over-Representation – Dot Plot",
+           subtitle = sprintf("%d significant metabolites vs %d KEGG-annotated background (BH-adjusted)",
+                              n_selected, n_universe))
+    save_plot(p_dot_enrich, "KEGG_enrichment_dotplot", 9, 7.5, "Enrichment")
+  }
+}
 
 # ── 6e. Sankey diagram: Metabolite → KEGG ID → Pathway ──
 cat("  Building Sankey diagram...\n")
@@ -790,7 +851,8 @@ sn <- sankeyNetwork(
   Links   = as.data.frame(links_df),
   Nodes   = nodes_df,
   Source  = "source", Target = "target", Value = "value",
-  NodeID  = "name",  fontSize = 11, nodeWidth = 25, nodePadding = 12,
+  NodeID  = "name",
+  fontSize = 11, nodeWidth = 25, nodePadding = 12,
   sinksRight = TRUE, iterations = 32
 )
 saveWidget(sn, file.path(outdir, "Enrichment", "Sankey_KEGG.html"),
@@ -835,6 +897,7 @@ cat("[OK] Enrichment figures & Sankey saved.\n")
 #  7. SUMMARY FIGURE – composite panel
 ###############################################################################
 cat("\n══════  7. Composite Summary  ══════\n")
+
 # Combine PCA + Volcano + RF importance + Enrichment bar into 2×2 panel
 # (Re-create simplified versions for the composite)
 p_combo <- (p_pca + p_volc) / (p_rf + p_enrich) +

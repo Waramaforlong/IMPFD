@@ -42,6 +42,7 @@ try:
     from matplotlib.patches import Rectangle, FancyBboxPatch, Patch, FancyArrow
     import seaborn as sns
 except ImportError: sys.exit("ERROR: matplotlib+seaborn required")
+
 VERSION = "1.0.0"
 PALETTE = ["#E64B35","#4DBBD5","#00A087","#3C5488","#F39B7F",
            "#8491B4","#91D1C2","#DC9E82","#7E6148","#B09C85"]
@@ -86,7 +87,8 @@ def parse_gff_exons(gff_dir, logger):
                 # Extract gene_id/Parent
                 gid = None
                 for a in attrs.split(";"):
-                    if "=" in a:                        k,v = a.split("=",1)
+                    if "=" in a:
+                        k,v = a.split("=",1)
                         if k.lower() in ("parent","gene_id","id","locus_tag"): gid=v; break
                 if gid is None:
                     gid = f"{chrom}_{start}"
@@ -130,7 +132,8 @@ def plot_gene_structures(subfamily_genes, gene_exons, gene_chrom, output_dir, lo
         ax.plot([(min_pos-min_pos)/gene_len, (max_pos-min_pos)/gene_len], [y+0.5, y+0.5],
                 '-', color='#888888', linewidth=0.5, alpha=0.6)
         # Draw exons
-        for start, end, strand in exons:            x = (start-min_pos)/gene_len
+        for start, end, strand in exons:
+            x = (start-min_pos)/gene_len
             w = max((end-start)/gene_len, 0.005)
             color = PALETTE[hash(sp)%10]
             rect = Rectangle((x, y+0.2), w, 0.6, facecolor=color, edgecolor='#333333',
@@ -174,7 +177,8 @@ def discover_conserved_motifs(subfamily_genes, proteome_dir, output_dir, logger,
     for faa_file in sorted(Path(proteome_dir).glob("*.faa")):
         sp = faa_file.stem.replace(".faa","")
         for rec in SeqIO.parse(faa_file, "fasta"):
-            if rec.id in subfamily_genes.get(sp, set()):                sequences[(sp, rec.id)] = str(rec.seq)
+            if rec.id in subfamily_genes.get(sp, set()):
+                sequences[(sp, rec.id)] = str(rec.seq)
 
     if len(sequences) < 5:
         logger.info("    Too few sequences (%d) for motif discovery", len(sequences))
@@ -218,6 +222,7 @@ def discover_conserved_motifs(subfamily_genes, proteome_dir, output_dir, logger,
                         pwm[j, aa_idx[aa]] += 1
                 n_occ += 1
                 pos = seq.find(motif_seq, pos+1)
+
         if n_occ == 0: n_occ = 1
         pwm = pwm / n_occ
 
@@ -262,7 +267,8 @@ def build_subfamily_tree(subfamily_genes, proteome_dir, output_dir, logger,
         sp = faa_file.stem.replace(".faa","")
         for rec in SeqIO.parse(faa_file, "fasta"):
             if rec.id in subfamily_genes.get(sp, set()):
-                rec_copy = SeqRecord(rec.seq, id=f"{sp[:12]}|{rec.id[:20]}", description="")                records.append(rec_copy)
+                rec_copy = SeqRecord(rec.seq, id=f"{sp[:12]}|{rec.id[:20]}", description="")
+                records.append(rec_copy)
 
     if len(records) < 4:
         logger.info("    Too few sequences (%d) for phylogeny", len(records))
@@ -306,7 +312,8 @@ def build_subfamily_tree(subfamily_genes, proteome_dir, output_dir, logger,
             logger.info("    ✓ Tree written (ASCII)")
         except Exception as e:
             logger.info("    Tree file: %s", treefile)
-        return treefile    return None
+        return treefile
+    return None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -350,7 +357,8 @@ def plot_chromosome_localization(subfamily_genes, gene_exons, gene_chrom, output
                       edgecolors='#333333', linewidths=0.3, alpha=0.8)
             ax.set_ylabel(f"{chrom[:15]}", fontsize=8, rotation=0, ha='right')
             ax.set_xlim(0, max_pos/1e6)
-            ax.set_ylim(0, 0.9)            ax.set_yticks([])
+            ax.set_ylim(0, 0.9)
+            ax.set_yticks([])
             ax.tick_params(labelsize=7)
 
         axes[-1][0].set_xlabel("Genomic Position (Mb)")
@@ -394,7 +402,8 @@ def plot_intra_species_synteny(subfamily_genes, gene_exons, gene_chrom, output_d
             if len(current_cluster) >= 2:
                 clusters.append((chrom, current_cluster))
 
-        if not clusters:            continue
+        if not clusters:
+            continue
 
         # Plot
         n_clusters = len(clusters)
@@ -427,6 +436,82 @@ def plot_intra_species_synteny(subfamily_genes, gene_exons, gene_chrom, output_d
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# REAL FAMILY ASSIGNMENTS (--family_assignments is actually read here)
+# ═══════════════════════════════════════════════════════════════════════════════
+def load_family_assignments(path, logger):
+    """Read real gene → family/subfamily assignments from a TSV file.
+
+    Expected (flexible) columns: a gene id column
+    (protein_id / gene_id / gene / id) plus family_id/family and
+    subfamily_id/subfamily (as produced by gene_families/classify_gene_families.py,
+    'gene_family_assignments.tsv').
+
+    Returns: {family_id: {subfamily_id: [gene_id, ...]}}
+    """
+    df = pd.read_csv(path, sep="\t", dtype=str).fillna("")
+    cols = {c.lower(): c for c in df.columns}
+
+    def pick(*names):
+        for n in names:
+            if n in cols:
+                return cols[n]
+        return None
+
+    gene_col = pick("protein_id", "gene_id", "gene", "id", "representative")
+    fam_col = pick("family_id", "family", "superfamily")
+    sub_col = pick("subfamily_id", "subfamily", "sub_family")
+    if not gene_col or not fam_col:
+        logger.error("Family assignments file %s must contain a gene id column and a "
+                     "family column. Columns found: %s", path, list(df.columns))
+        sys.exit(1)
+    if not sub_col:
+        sub_col = fam_col  # no subfamily level in the file
+
+    fam_map = defaultdict(lambda: defaultdict(list))
+    for _, row in df.iterrows():
+        gene = str(row[gene_col]).strip()
+        fam = str(row[fam_col]).strip()
+        sub = str(row[sub_col]).strip()
+        if not gene or not fam:
+            continue
+        fam_map[fam][sub if sub else fam].append(gene)
+    if not fam_map:
+        logger.error("No usable assignments parsed from %s", path)
+        sys.exit(1)
+
+    n_genes = sum(len(g) for subs in fam_map.values() for g in subs.values())
+    logger.info("Loaded real family assignments from %s: %d genes, %d families, %d subfamilies",
+                path, n_genes, len(fam_map), sum(len(s) for s in fam_map.values()))
+    return {fam: dict(subs) for fam, subs in fam_map.items()}
+
+
+def simulate_family_assignments(proteome_seqs, logger):
+    """SIMULATED family assignments — gated demo data, never for scientific use."""
+    if os.environ.get("IMPFD_ALLOW_SYNTHETIC", "0") != "1":
+        print("错误:缺少真实输入 家族分配文件 --family_assignments (设 IMPFD_ALLOW_SYNTHETIC=1 可用模拟数据)")
+        print("  请提供 gene_families/classify_gene_families.py 输出的 gene_family_assignments.tsv。")
+        sys.exit(1)
+    print("SYNTHETIC DATA ENABLED — output is simulated and MUST NOT be used for scientific interpretation.")
+    logger.warning("SIMULATED DATA: subfamily gene membership is randomly generated (demo only).")
+
+    rng = np.random.default_rng(42)
+    fam_map = defaultdict(dict)
+    demo = {"SIMULATED_CAZyme": ["SIMULATED_GH", "SIMULATED_GT"],
+            "SIMULATED_Protease": ["SIMULATED_Serine", "SIMULATED_Aspartic"]}
+    for fam, subs in demo.items():
+        for sf in subs:
+            genes = []
+            for sp, seqs in proteome_seqs.items():
+                ids = list(seqs.keys())
+                if not ids:
+                    continue
+                n = min(len(ids), int(rng.integers(3, 8)))
+                genes.extend(list(rng.choice(ids, n, replace=False)))
+            fam_map[fam][sf] = genes
+    return {fam: dict(subs) for fam, subs in fam_map.items()}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # MAIN ORCHESTRATOR
 # ═══════════════════════════════════════════════════════════════════════════════
 def main():
@@ -439,6 +524,7 @@ def main():
     parser.add_argument("--cpus", type=int, default=8)
     parser.add_argument("--max_families", type=int, default=20)
     args = parser.parse_args()
+
     os.makedirs(args.output_dir, exist_ok=True)
     logger = setup_logging(args.output_dir)
     logger.info("=" * 60)
@@ -448,62 +534,54 @@ def main():
     # Parse GFF for gene structures
     gene_exons, gene_chrom = parse_gff_exons(args.gff_dir, logger)
 
-    # Determine subfamily assignments
-    # In production: read from classification output; here use demo data from reference DB
-    families = ["CAZyme","Protease","TF","Transporter","Kinase","CYP450","SM_BGC",
-                "HSP","Mating","Ubiquitin","Epigenetic","RasGTPase","ROS","Autophagy","Terpene"]
-    subfamilies_by_family = defaultdict(list)
-
-    # Read reference DB for subfamily names
-    ref_db_path = None
-    candidates = [
-        "data/references/clustering/gene_family_reference_database_v2.0.tsv",
-        os.path.join(os.path.dirname(__file__), "..", "..", "..", "data", "references", "clustering",
-                     "gene_family_reference_database_v2.0.tsv"),
-    ]
-    for c in candidates:
-        if os.path.isfile(c): ref_db_path = c; break
-
-    if ref_db_path:
-        with open(ref_db_path) as fh:
-            for line in fh:
-                if line.startswith("#") or line.startswith("="): continue
-                parts = line.strip().split("|")
-                if len(parts) >= 3:
-                    fam_id = parts[0]
-                    if fam_id in families:
-                        subfamilies_by_family[fam_id].append(parts[1])
-
-    logger.info("Families to analyze: %d", len([f for f in families if subfamilies_by_family.get(f)]))
-
     # Load proteomes for sequence access
     proteome_seqs = defaultdict(dict)  # sp -> {gene_id: seq}
     for faa_file in sorted(Path(args.proteome_dir).glob("*.faa")):
         sp = faa_file.stem.replace(".faa","")
         for rec in SeqIO.parse(faa_file, "fasta"):
             proteome_seqs[sp][rec.id] = str(rec.seq)
-    # For each family, pick representative subfamilies and analyze
-    n_analyzed = 0
-    for fam_id in families:
-        sfs = subfamilies_by_family.get(fam_id, [])
-        if not sfs: continue
 
-        # Pick top 2-3 subfamilies per family
-        for sf in sfs[:3]:
+    # Map clean gene ids (without .t1-style suffix) back to raw proteome records
+    clean_to_raw = {}
+    for sp, seqs in proteome_seqs.items():
+        for rid in seqs:
+            clean_to_raw.setdefault(rid.split('.')[0], (sp, rid))
+
+    # Real family assignments are REQUIRED — the --family_assignments input is
+    # actually read here. Random gene sampling is no longer used on this path.
+    n_analyzed = 0
+    if args.family_assignments and os.path.isfile(args.family_assignments):
+        family_assignments = load_family_assignments(args.family_assignments, logger)
+        data_source = "REAL"
+    else:
+        if args.family_assignments:
+            print(f"错误:缺少真实输入 家族分配文件 {args.family_assignments} (文件不存在)")
+        family_assignments = simulate_family_assignments(proteome_seqs, logger)
+        data_source = "SIMULATED"
+
+    for fam_id, subs in family_assignments.items():
+        if n_analyzed >= args.max_families:
+            break
+        for sf, genes in subs.items():
+            if n_analyzed >= args.max_families:
+                break
             sf_name = f"{fam_id}_{sf}"
+            if data_source == "SIMULATED":
+                sf_name = "SIMULATED_" + sf_name
             fam_dir = os.path.join(args.output_dir, fam_id, sf)
             os.makedirs(fam_dir, exist_ok=True)
 
-            # Simulate gene lists per species for this subfamily
-            # (In production: read from InterProScan + classification results)
+            # Build per-species gene sets from the assigned genes (real mapping)
             sf_genes = defaultdict(set)
-            for sp, seqs in proteome_seqs.items():
-                # Sample genes: pick any containing diagnostic domains (simulated)
-                n_genes = np.random.randint(3, 15)
-                gene_list = list(seqs.keys())
-                if len(gene_list) > n_genes:
-                    gene_list = np.random.choice(gene_list, n_genes, replace=False)
-                sf_genes[sp] = set(gene_list[:n_genes])
+            for g in genes:
+                hit = clean_to_raw.get(str(g).split('.')[0])
+                if hit:
+                    sp, rid = hit
+                    sf_genes[sp].add(rid)
+            if not any(sf_genes.values()):
+                logger.info("  %s: none of the %d assigned genes found in proteomes, skipping",
+                            sf_name, len(genes))
+                continue
 
             # 1. Gene structure
             plot_gene_structures(sf_genes, gene_exons, gene_chrom, fam_dir, logger, sf_name)
@@ -526,7 +604,8 @@ def main():
         if n_analyzed >= args.max_families:
             break
 
-    # Summary    pdf_count = len(list(Path(args.output_dir).rglob("*.pdf")))
+    # Summary
+    pdf_count = len(list(Path(args.output_dir).rglob("*.pdf")))
     logger.info("\n" + "=" * 60)
     logger.info("  Gene family deep analysis complete!")
     logger.info("  Analyzed: %d subfamilies", n_analyzed)

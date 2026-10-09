@@ -42,7 +42,8 @@ class DevQuery:
         if "mating" in ql or "pheromone" in ql or "sexual" in ql:
             rows = c.execute("""SELECT n.label as gene, n.species, json_extract(n.properties,'$.function') as func
                 FROM relationships r JOIN nodes n ON r.source_id = n.node_id
-                JOIN nodes p ON r.target_id = p.node_id                WHERE (p.label LIKE '%mating%' OR p.label LIKE '%sexual%') AND r.rel_type='PARTICIPATES_IN'""").fetchall()
+                JOIN nodes p ON r.target_id = p.node_id
+                WHERE (p.label LIKE '%mating%' OR p.label LIKE '%sexual%') AND r.rel_type='PARTICIPATES_IN'""").fetchall()
             return "Mating/Sexual Development Genes:\n" + "\n".join(f"  {r['gene']:<12} [{r['species'][:20]}] {r['func'][:60]}" for r in rows)
 
         s = self._stats()

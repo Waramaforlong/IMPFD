@@ -43,6 +43,7 @@ class ConnectionManager:
 
         dead: list[WebSocket] = []
         payload = json.dumps(message, ensure_ascii=False)
+
         for ws in self._connections[job_id]:
             try:
                 await ws.send_text(payload)
@@ -86,7 +87,8 @@ class ConnectionManager:
         """Send an error message."""
         await self.broadcast(job_id, {
             "type": "error",
-            "data": error,        })
+            "data": error,
+        })
 
 
 # Singleton

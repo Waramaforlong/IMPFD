@@ -42,7 +42,8 @@ theme_science <- function(base_size = 11) {
     axis.title = element_text(size = rel(1.0)),
     axis.text = element_text(size = rel(0.85)),
     panel.grid.major = element_line(colour = "grey90", linewidth = 0.2),
-    panel.grid.minor = element_blank(),    plot.margin = margin(14, 14, 10, 10)
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(14, 14, 10, 10)
   )
 }
 
@@ -86,7 +87,8 @@ theme_coastal <- function(base_size = 11) {
 #  Inspired by 10X Visium / SpatialDE / Squidpy visualization conventions
 # ══════════════════════════════════════════════════════════════════════════════
 
-pal_spatial <- c(  "#440154", "#482878", "#3E4A89", "#31688E", "#26828E",  # Viridis core (spatial depth)
+pal_spatial <- c(
+  "#440154", "#482878", "#3E4A89", "#31688E", "#26828E",  # Viridis core (spatial depth)
   "#1F9E89", "#35B779", "#6DCD59", "#B4DE2C", "#FDE725",  # expression gradient
   "#E63946", "#F4A261", "#2A9D8F", "#264653", "#A8DADC",  # tissue region contrast
   "#457B9D", "#F1FAEE", "#E76F51", "#9B5DE5", "#F15BB5",  # niche colours
@@ -130,7 +132,8 @@ pal_epitrans <- c(
   "#E65100", "#EF6C00", "#FF9800", "#FFB74D", "#FFE0B2"   # Readers (orange)
 )
 
-theme_epitrans <- function(base_size = 11) {  theme_bw(base_size = base_size) + theme(
+theme_epitrans <- function(base_size = 11) {
+  theme_bw(base_size = base_size) + theme(
     text = element_text(colour = "#3E2723"),
     plot.title = element_text(size = rel(1.3), face = "bold", hjust = 0.5,
                               colour = "#8B4513", margin = margin(b = 10)),
@@ -174,7 +177,8 @@ theme_proteome <- function(base_size = 11) {
                               colour = "#1A5276", margin = margin(b = 10)),
     plot.subtitle = element_text(size = rel(0.9), hjust = 0.5, colour = "#5D6D7E"),
     axis.title = element_text(size = rel(0.95), colour = "#2C3E50"),
-    axis.text = element_text(size = rel(0.8), colour = "#566573"),    axis.line = element_line(linewidth = 0.4, colour = "#5D6D7E"),
+    axis.text = element_text(size = rel(0.8), colour = "#566573"),
+    axis.line = element_line(linewidth = 0.4, colour = "#5D6D7E"),
     panel.grid.major = element_line(colour = "#EBF5FB", linewidth = 0.25),
     panel.grid.minor = element_blank(),
     panel.background = element_rect(fill = "#F8FBFC"),
@@ -219,6 +223,7 @@ get_theme <- function(name = c("nature", "science", "cell", "coastal", "spatial"
     theme_nature
   )
 }
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  CROSS-PALETTE COORDINATION — spatial × epitrans
 # ---------------------------------------------------------------------------
@@ -262,5 +267,6 @@ get_enzyme_color <- function(enzyme_type = c("writer", "eraser", "reader")) {
   )
 }
 
-# Message on sourcemessage("[color_palettes.R] Palettes loaded: nature, science, cell, coastal, spatial, epitrans")
+# Message on source
+message("[color_palettes.R] Palettes loaded: nature, science, cell, coastal, spatial, epitrans")
 message("[color_palettes.R] Cross-module helpers: get_mod_color() · get_enzyme_color()")

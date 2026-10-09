@@ -4,6 +4,15 @@
 ============================================
 EuropePMC 批量检索 → 关键词预筛选 → Ollama LLM 深度抽取 → KG 构建
 Target: hundreds of thousands of Basidiomycota papers
+
+LLM BACK-VERIFICATION
+---------------------
+Every LLM-extracted item is checked against the source abstract/title:
+  * gene symbols that cannot be located in the source text are DISCARDED
+    (hallucinated gene names never enter the graph);
+  * pathways/compounds/phenotypes/key findings that cannot be located are
+    stored with "unverified_llm": true (and "verified_in_source": false)
+    so downstream users can filter them out.
 """
 import os, sys, json, sqlite3, time, re, hashlib, gzip, io
 import urllib.request, urllib.parse, requests
@@ -42,7 +51,8 @@ BASIDIO_GENE_PATTERNS = [
     # Hydrophobin
     r'\b(hydrophobin|sc3|sc4|rodA|dewA|eas|rodlet)\b',
     # Wood decay
-    r'\b(laccase|lac[1-9]|mnp|lignin|peroxidase|cellulase|cbh|egl|bgl|xylanase|gh[0-9]+)\b',    # Pathogenicity
+    r'\b(laccase|lac[1-9]|mnp|lignin|peroxidase|cellulase|cbh|egl|bgl|xylanase|gh[0-9]+)\b',
+    # Pathogenicity
     r'\b( virulence|effector|avirulence|appressorium|haustorium|pathogen)\b',
     # Metabolism
     r'\b(cytochrome P450|CYP[0-9]+|UGT|glutathione|glucuronosyl)\b',
@@ -86,6 +96,7 @@ def search_epmc(query, max_results=1000, page_size=100):
             time.sleep(2)
 
     return all_papers
+
 # ═══════════════════════════════════════════════════════════════
 # LLM DEEP EXTRACTOR — For gene-rich abstracts
 # ═══════════════════════════════════════════════════════════════
@@ -121,6 +132,26 @@ Return JSON format:
     except:
         return {}
 
+
+# ═══════════════════════════════════════════════════════════════
+# LLM OUTPUT BACK-VERIFICATION
+# ═══════════════════════════════════════════════════════════════
+def normalize_for_match(s):
+    """Lowercase and collapse non-alphanumerics for substring checks."""
+    return re.sub(r'[^a-z0-9]+', ' ', (s or '').lower()).strip()
+
+
+def claim_in_source(claim, source_norm, min_len=2):
+    """Return True if the claim text can be located in the normalized source.
+
+    Used to validate LLM extractions against the abstract/title they claim to
+    come from. Very short strings are rejected to avoid accidental matches.
+    """
+    c = normalize_for_match(claim)
+    if len(c) < min_len:
+        return False
+    return c in source_norm
+
 # ═══════════════════════════════════════════════════════════════
 # KNOWLEDGE GRAPH WRITER
 # ═══════════════════════════════════════════════════════════════
@@ -130,7 +161,8 @@ class LitKGWriter:
         self.conn = sqlite3.connect(db_path)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=OFF")
-        self.conn.execute("""CREATE TABLE nodes (node_id TEXT PRIMARY KEY, node_type TEXT,            label TEXT, species TEXT, category TEXT, properties TEXT, source_pmid TEXT)""")
+        self.conn.execute("""CREATE TABLE nodes (node_id TEXT PRIMARY KEY, node_type TEXT,
+            label TEXT, species TEXT, category TEXT, properties TEXT, source_pmid TEXT)""")
         self.conn.execute("""CREATE TABLE edges (id INTEGER PRIMARY KEY AUTOINCREMENT,
             source_id TEXT, target_id TEXT, rel_type TEXT, properties TEXT, source_pmid TEXT)""")
         self.lock = threading.Lock()
@@ -174,7 +206,8 @@ def main():
         # Development & Morphogenesis
         ("(Basidiomycota OR mushroom OR basidiomycete) AND (fruiting body OR mushroom development)", "Fruiting body development"),
         ("(Coprinopsis OR Schizophyllum OR Coprinus) AND (meiosis OR sporulation OR fruiting)", "Meiosis & sporulation"),
-        ("(Basidiomycota) AND (conidiation OR asexual sporulation OR spore formation)", "Asexual development"),        ("(fungi) AND (hyphal growth OR tip growth OR polarity OR Spitzenkorper)", "Hyphal growth"),
+        ("(Basidiomycota) AND (conidiation OR asexual sporulation OR spore formation)", "Asexual development"),
+        ("(fungi) AND (hyphal growth OR tip growth OR polarity OR Spitzenkorper)", "Hyphal growth"),
         ("(Basidiomycota) AND (septation OR cytokinesis OR septum formation)", "Septation"),
 
         # Mating & Sexual reproduction
@@ -218,7 +251,8 @@ def main():
     all_papers = {}
     for query, category in lit_queries:
         print(f"\n[{category}] Searching...")
-        papers = search_epmc(query, max_results=500)        for p in papers:
+        papers = search_epmc(query, max_results=500)
+        for p in papers:
             pmid = p.get('pmid', '')
             if pmid and pmid not in all_papers:
                 all_papers[pmid] = {**p, 'categories': [category]}
@@ -262,7 +296,8 @@ def main():
             kg.add_node(cat_id, "Research_Topic", cat, species="Basidiomycota",
                         cat=cat, pmid=pmid)
             kg.add_edge(pub_id, cat_id, "HAS_TOPIC", pmid=pmid)
-            stats['Research_Topic'] += 1            stats['HAS_TOPIC'] += 1
+            stats['Research_Topic'] += 1
+            stats['HAS_TOPIC'] += 1
 
         # Fast keyword extraction
         genes = fast_keyword_extract(abstract, title)
@@ -305,66 +340,97 @@ def main():
 
         pub_id = f"PUB_{pmid}"
 
-        # Add LLM-mined genes
-        for g in mined.get('genes', [])[:5]:            gname = g.get('name', '') or g.get('gene', '')
+        # Normalized source text for back-verification of LLM output
+        src_norm = normalize_for_match(title + " " + abstract)
+
+        # Add LLM-mined genes — hallucinated symbols (not present in the
+        # source abstract/title) are dropped, never written to the graph.
+        for g in mined.get('genes', [])[:5]:
+            gname = g.get('name', '') or g.get('gene', '')
             if not gname: continue
+            if not claim_in_source(gname, src_norm):
+                stats['LLM_gene_dropped_unverified'] += 1
+                continue
             gid = f"GENE_LLM_{hashlib.md5(gname.encode()).hexdigest()[:12]}"
             kg.add_node(gid, "Gene", gname, species="Basidiomycota",
                         cat=f"LLM extraction",
                         props={"function": g.get('function', ''),
                                "process": g.get('process', ''),
+                               "verified_in_source": True,
                                "method": "ollama_llm"},
                         pmid=pmid)
             kg.add_edge(pub_id, gid, "MENTIONS_GENE",
-                        props={"method": "llm", "function": g.get('function', '')},
+                        props={"method": "llm", "function": g.get('function', ''),
+                               "verified_in_source": True},
                         pmid=pmid)
             stats['Gene'] += 1
             stats['MENTIONS_GENE'] += 1
 
-        # Add pathways
+        # Add pathways — kept but flagged when not locatable in the source
         for pw in mined.get('pathways', [])[:3]:
             pwname = pw.get('name', '')
             if not pwname: continue
+            verified = claim_in_source(pwname, src_norm)
             pwid = f"PATH_{hashlib.md5(pwname.encode()).hexdigest()[:12]}"
             kg.add_node(pwid, "Pathway", pwname, species="Basidiomycota",
                         cat="LLM extraction",
                         props={"description": pw.get('description', ''),
+                               "verified_in_source": verified,
+                               "unverified_llm": (not verified),
                                "method": "ollama_llm"},
                         pmid=pmid)
-            kg.add_edge(pub_id, pwid, "DESCRIBES_PATHWAY", pmid=pmid)
+            kg.add_edge(pub_id, pwid, "DESCRIBES_PATHWAY",
+                        props={"verified_in_source": verified}, pmid=pmid)
             stats['Pathway'] += 1
             stats['DESCRIBES_PATHWAY'] += 1
 
-        # Add compounds
+        # Add compounds — kept but flagged when not locatable in the source
         for comp in mined.get('compounds', [])[:3]:
             cname = comp.get('name', '')
             if not cname: continue
+            verified = claim_in_source(cname, src_norm)
             cid = f"COMP_{hashlib.md5(cname.encode()).hexdigest()[:12]}"
             kg.add_node(cid, "Compound", cname, species="Basidiomycota",
                         cat="LLM extraction",
-                        props={"type": comp.get('type', ''), "method": "ollama_llm"},
+                        props={"type": comp.get('type', ''), "method": "ollama_llm",
+                               "verified_in_source": verified,
+                               "unverified_llm": (not verified)},
                         pmid=pmid)
-            kg.add_edge(pub_id, cid, "MENTIONS_COMPOUND", pmid=pmid)
+            kg.add_edge(pub_id, cid, "MENTIONS_COMPOUND",
+                        props={"verified_in_source": verified}, pmid=pmid)
             stats['Compound'] += 1
             stats['MENTIONS_COMPOUND'] += 1
 
-        # Add phenotypes
+        # Add phenotypes — kept but flagged when not locatable in the source
         for ph in mined.get('phenotypes', [])[:3]:
-            desc = ph.get('description', '')            if not desc: continue
+            desc = ph.get('description', '')
+            if not desc: continue
+            verified = claim_in_source(desc, src_norm)
             phid = f"PHENO_{hashlib.md5(desc.encode()).hexdigest()[:12]}"
             kg.add_node(phid, "Phenotype", desc[:300], species="Basidiomycota",
-                        cat="LLM extraction", props={"method": "ollama_llm"}, pmid=pmid)
-            kg.add_edge(pub_id, phid, "REPORTS_PHENOTYPE", pmid=pmid)
+                        cat="LLM extraction",
+                        props={"method": "ollama_llm",
+                               "verified_in_source": verified,
+                               "unverified_llm": (not verified)},
+                        pmid=pmid)
+            kg.add_edge(pub_id, phid, "REPORTS_PHENOTYPE",
+                        props={"verified_in_source": verified}, pmid=pmid)
             stats['Phenotype'] += 1
             stats['REPORTS_PHENOTYPE'] += 1
 
-        # Key finding
+        # Key finding — kept but flagged when not locatable in the source
         kf = mined.get('key_finding', '')
         if kf:
+            verified = claim_in_source(kf, src_norm)
             kfid = f"FINDING_{hashlib.md5(kf.encode()).hexdigest()[:12]}"
             kg.add_node(kfid, "Key_Finding", kf[:400], species="Basidiomycota",
-                        cat="LLM extraction", props={"method": "ollama_llm"}, pmid=pmid)
-            kg.add_edge(pub_id, kfid, "HAS_FINDING", pmid=pmid)
+                        cat="LLM extraction",
+                        props={"method": "ollama_llm",
+                               "verified_in_source": verified,
+                               "unverified_llm": (not verified)},
+                        pmid=pmid)
+            kg.add_edge(pub_id, kfid, "HAS_FINDING",
+                        props={"verified_in_source": verified}, pmid=pmid)
             stats['Key_Finding'] += 1
             stats['HAS_FINDING'] += 1
 
@@ -393,8 +459,10 @@ def main():
     print(f"  Compounds found:    {stats['Compound']}")
     print(f"  Phenotypes:         {stats['Phenotype']}")
     print(f"  Key findings:       {stats['Key_Finding']}")
+    print(f"  LLM genes dropped (not found in source text): {stats['LLM_gene_dropped_unverified']}")
     print(f"  Time:               {elapsed:.0f}s ({elapsed/60:.1f} min)")
     print(f"  Database:           {DC_DIR}/literature_mined_kg.db")
+
     kg.close()
 
 if __name__ == '__main__':

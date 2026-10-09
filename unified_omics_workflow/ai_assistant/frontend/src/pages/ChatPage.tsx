@@ -18,7 +18,7 @@ const QUICK_HINTS = [
   { label: '🧬 运行转录组分析', icon: <BiotechIcon sx={{ fontSize: 14 }} /> },
   { label: '🔬 查看差异代谢物', icon: <PsychologyIcon sx={{ fontSize: 14 }} /> },
   { label: '🔗 做多组学整合', icon: <AutoAwesomeIcon sx={{ fontSize: 14 }} /> },
-  { label: '📊 查询基因表达量', icon: <BiotechIcon sx={{ fontSize: 14 }} /> },
+  { label: '📊 查看结果文件清单', icon: <BiotechIcon sx={{ fontSize: 14 }} /> },
 ]
 
 export default function ChatPage() {

@@ -42,6 +42,7 @@ class OllamaClient:
             )
             resp.raise_for_status()
             return resp.json()
+
     async def chat_stream(
         self,
         messages: list[dict],
@@ -86,7 +87,8 @@ class OllamaClient:
         """Non-streaming chat completion. Returns the full response."""
         model = model or settings.ollama_model
         payload: dict = {
-            "model": model,            "messages": messages,
+            "model": model,
+            "messages": messages,
             "stream": False,
             "options": {"temperature": temperature},
         }

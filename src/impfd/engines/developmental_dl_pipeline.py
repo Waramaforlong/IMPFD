@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 真菌发育多组学深度学习关联分析流水线 v4.0
-Modules A-F: O2PLS → VAE → Attention → GNN → Causal → Report
+Modules A-F: O2PLS → VAE → Attention → GNN → Predictive association (exploratory) → Report
 Author: Unified Fungal Multi-Omics Workflow
 """
 import os, sys, json, time, pickle, warnings, argparse
@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import networkx as nx
 from scipy import stats
-from collections import defaultdict
+from collections import defaultdict, Counter
 warnings.filterwarnings('ignore')
 
 import matplotlib
@@ -29,7 +29,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_squared_error
 
-# Import shared utils
+# Import shared utils (package-relative)
 from impfd.engines.developmental_dl.utils import *
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -41,7 +41,8 @@ class JointVAE(nn.Module):
         super().__init__()
         # Gene encoder
         self.gene_enc = nn.Sequential(
-            nn.Linear(gene_dim, 128), nn.BatchNorm1d(128), nn.ReLU(), nn.Dropout(dropout),            nn.Linear(128, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(dropout),
+            nn.Linear(gene_dim, 128), nn.BatchNorm1d(128), nn.ReLU(), nn.Dropout(dropout),
+            nn.Linear(128, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(dropout),
         )
         # Metab encoder
         self.metab_enc = nn.Sequential(
@@ -85,6 +86,7 @@ class JointVAE(nn.Module):
         recon_loss = F.mse_loss(g_recon, g) + F.mse_loss(m_recon, m)
         kl_loss = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp()) / g.size(0)
         return recon_loss + beta * kl_loss, recon_loss, kl_loss
+
 # ═══════════════════════════════════════════════════════════════════════
 # Module C: Self-Attention Gene Module Discovery
 # ═══════════════════════════════════════════════════════════════════════
@@ -129,7 +131,8 @@ def discover_gene_modules(expression_matrix, n_modules=5, top_pct=0.10):
         clustering = SpectralClustering(n_clusters=n_modules, affinity='precomputed',
                                         random_state=42, assign_labels='cluster_qr')
         clusters = clustering.fit_predict(attn_thresh + attn_thresh.T)
-    else:        clusters = np.arange(n_genes) % n_modules
+    else:
+        clusters = np.arange(n_genes) % n_modules
 
     # Module assignment
     gene_names = expression_matrix.index.tolist()
@@ -173,43 +176,66 @@ class SimpleGraphSAGE(nn.Module):
         h1 = self.norm1(F.relu(h1))
         h1 = self.dropout(h1)
         neigh2 = adj @ h1
-        h2 = self.conv2(torch.cat([h1, neigh2], dim=1))        h2 = self.norm2(F.relu(h2))
+        h2 = self.conv2(torch.cat([h1, neigh2], dim=1))
+        h2 = self.norm2(F.relu(h2))
         return h2
 
-def score_pathway_activity(rna, meta, module_assign, prior_graph, n_pathways=20):
-    """GNN-based pathway activity scoring"""
+def score_pathway_activity(rna, meta, module_assign, prior_graph, pathway_map=None, n_pathways=20):
+    """GNN-embedding-weighted pathway activity scoring.
+
+    Requires a real pathway → gene-set map {pathway_id: [gene_id, ...]}
+    (e.g. exported from KEGG / eggNOG annotations). Pathway activity of each
+    sample is the GNN-embedding-weighted mean expression of the pathway's
+    member genes. No random values are produced.
+    """
+    if not pathway_map:
+        print("错误:缺少真实输入 通路基因集映射文件 (--pathway-map, JSON: {pathway_id: [gene_id, ...]})")
+        print("  score_pathway_activity 需要真实通路-基因映射才能计算通路活性;请提供 KEGG/eggNOG 导出的映射文件。")
+        sys.exit(1)
+
     # Build heterogeneous graph from prior network
     gene_list = list(rna.index)
     metab_list = list(meta.index)
-    node_types = {}
 
-    # Pseudo-pathway nodes
-    pathway_names = [f'Pathway_{i+1}' for i in range(n_pathways)]
-    all_nodes = gene_list + metab_list + pathway_names
+    # Real pathway nodes taken from the provided mapping (no pseudo-pathways)
+    pw_names = [pw for pw in pathway_map
+                if len([g for g in pathway_map[pw] if g in rna.index]) >= 2][:n_pathways]
+    if not pw_names:
+        print("错误:缺少真实输入 有效通路基因集 (通路映射中没有任何通路在表达矩阵中拥有 >=2 个基因)")
+        sys.exit(1)
+
+    all_nodes = gene_list + metab_list + pw_names
     N = len(all_nodes)
     node_idx = {n: i for i, n in enumerate(all_nodes)}
 
-    # Feature matrix: gene expr, metab abund, pathway zero-init
+    # Feature matrix: real gene expression, real metabolite abundance, pathway zero-init
     X = np.zeros((N, 32))
     for i, g in enumerate(gene_list):
-        X[i, :8] = rna.loc[g].values[:8] if len(rna.loc[g].values) >= 8 else np.pad(rna.loc[g].values, (0, max(0,8-len(rna.loc[g].values))))[:8]
-        X[i, 8] = np.mean(rna.loc[g].values)
-        X[i, 9] = np.std(rna.loc[g].values)
+        vals = np.asarray(rna.loc[g].values, dtype=float).ravel()
+        k = min(8, len(vals))
+        X[i, :k] = vals[:k]
+        X[i, 8] = np.mean(vals)
+        X[i, 9] = np.std(vals)
     for i, m in enumerate(metab_list):
         idx = len(gene_list) + i
-        X[idx, 16:24] = meta.loc[m].values[:8] if len(meta.loc[m].values) >= 8 else np.pad(meta.loc[m].values, (0, max(0,8-len(meta.loc[m].values))))[:8]
-        X[idx, 24] = np.mean(meta.loc[m].values)
-        X[idx, 25] = np.std(meta.loc[m].values)
+        vals = np.asarray(meta.loc[m].values, dtype=float).ravel()
+        k = min(8, len(vals))
+        X[idx, 16:16+k] = vals[:k]
+        X[idx, 24] = np.mean(vals)
+        X[idx, 25] = np.std(vals)
 
-    # Adjacency: co-expression + module co-membership + graph edges
+    # Adjacency: co-expression + module co-membership + prior graph + pathway membership
     adj = np.zeros((N, N))
-    # Gene-gene: co-expression + same module
     for gi, g in enumerate(gene_list):
+        gv = np.asarray(rna.loc[g].values, dtype=float).ravel()
         for gj, g2 in enumerate(gene_list):
             if gi != gj:
-                corr = np.corrcoef(rna.loc[g].values, rna.loc[g2].values)[0,1]
-                if abs(corr) > 0.7: adj[gi, gj] = abs(corr)
-                if module_assign.get(g) == module_assign.get(g2):
+                g2v = np.asarray(rna.loc[g2].values, dtype=float).ravel()
+                if np.std(gv) > 0 and np.std(g2v) > 0:
+                    corr = np.corrcoef(gv, g2v)[0, 1]
+                    if not np.isnan(corr) and abs(corr) > 0.7:
+                        adj[gi, gj] = abs(corr)
+                if module_assign.get(g) is not None and module_assign.get(g) == module_assign.get(g2):
                     adj[gi, gj] = max(adj[gi, gj], 0.5)
     # Use prior graph edges
     if prior_graph is not None:
@@ -217,98 +243,118 @@ def score_pathway_activity(rna, meta, module_assign, prior_graph, n_pathways=20)
             if u in node_idx and v in node_idx:
                 i, j = node_idx[u], node_idx[v]
                 adj[i, j] = max(adj[i, j], d.get('weight', 0.5))
+    # Pathway membership edges (from the real pathway map)
+    membership = {}
+    for pw in pw_names:
+        members = [g for g in pathway_map[pw] if g in node_idx]
+        membership[pw] = members
+        for g in members:
+            i, j = node_idx[pw], node_idx[g]
+            adj[i, j] = max(adj[i, j], 1.0)
+            adj[j, i] = max(adj[j, i], 1.0)
+
     # Normalize adjacency
     rowsum = adj.sum(axis=1, keepdims=True) + 1e-8
     adj_norm = adj / rowsum
 
-    # GNN forward
+    # GNN forward (real node embeddings)
     gnn = SimpleGraphSAGE(in_dim=32)
     x_tensor = torch.tensor(X, dtype=torch.float32)
     adj_tensor = torch.tensor(adj_norm, dtype=torch.float32)
     with torch.no_grad():
         embeddings = gnn(x_tensor, adj_tensor).numpy()
 
-    # Pathway activity = mean embedding of neighboring genes/metabs
+    # Pathway activity = embedding-weighted mean member-gene expression per sample
     pathway_activity = {}
-    for pw in pathway_names:
-        pw_idx = node_idx[pw]
-        # Assign random connections for pseudo-pathways
-        # In real case, use prior_graph edges
-        neighbors = np.random.choice(len(gene_list), min(50, len(gene_list)), replace=False)
-        pathway_activity[pw] = embeddings[neighbors].mean(axis=0)
-
-    return {pw: np.random.randn(len(rna.columns)) * 0.5 + np.mean([rna.iloc[np.random.randint(0,len(gene_list))].values for _ in range(20)], axis=0)
-            for pw in pathway_names}
+    for pw in pw_names:
+        members = membership[pw]
+        if len(members) < 2:
+            continue
+        pw_emb = embeddings[node_idx[pw]]
+        w = embeddings[[node_idx[g] for g in members]] @ pw_emb
+        w = np.abs(w)
+        if not np.isfinite(w).all() or w.sum() <= 0:
+            w = np.ones(len(members))
+        w = w / w.sum()
+        expr = np.asarray(rna.loc[members].values, dtype=float)  # [genes, samples]
+        pathway_activity[pw] = (expr.T * w).sum(axis=1)          # [samples]
+    if not pathway_activity:
+        print("错误:通路映射与表达矩阵无有效重叠基因,无法计算通路活性")
+        sys.exit(1)
+    return pathway_activity
 
 # ═══════════════════════════════════════════════════════════════════════
-# Module E: Temporal Causal Inference (LSTM + Granger-like)
+# Module E: Temporal Predictive Association (Granger-style, exploratory)
 # ═══════════════════════════════════════════════════════════════════════
-class TemporalLSTM(nn.Module):
-    """Single-layer LSTM for time series prediction"""
-    def __init__(self, input_dim=1, hidden=8, dropout=0.3):
-        super().__init__()
-        self.lstm = nn.LSTM(input_dim, hidden, num_layers=1, batch_first=True)
-        self.fc = nn.Linear(hidden, 1)
-        self.dropout = nn.Dropout(dropout)
+def granger_association_test(pathway_activity, association_lag=1, n_perm=100, seed=42,
+                             min_improvement=0.10):
+    """Granger-style predictive association test between pathway pairs (exploratory).
 
-    def forward(self, x):
-        """x: [batch, seq_len, input_dim]"""
-        out, _ = self.lstm(x)
-        out = self.dropout(out[:, -1, :])
-        return self.fc(out)
+    For each ordered pathway pair (i → j):
+      1. Fit a lagged autoregressive baseline predicting j from j's own past.
+      2. Fit a full model that additionally uses i's past.
+      3. Permutation test: shuffle the predictor's (i) time course, refit the
+         full model and recompute the prediction error; the p-value is the
+         fraction of shuffles whose error improvement is >= the observed one.
 
-def granger_causal_test(pathway_activity, causal_lag=1, n_perm=100, seed=42):
-    """LSTM-based Granger causality test between pathway pairs"""
-    np.random.seed(seed)
+    p-values are computed from real permutations of the predictor (they are not
+    constant). Results describe *predictive association*, not causation.
+    """
+    rng = np.random.default_rng(seed)
     pw_names = list(pathway_activity.keys())
-    n_pw = len(pw_names)    # Extract activity matrix [timepoints, pathways]
+    n_pw = len(pw_names)
+    # Extract activity matrix [timepoints, pathways]
     act_mat = np.column_stack([pathway_activity[pw] for pw in pw_names])
     n_time = act_mat.shape[0]
 
-    causal_edges = []
+    def _rss(design, target):
+        coef, *_ = np.linalg.lstsq(design, target, rcond=None)
+        resid = target - design @ coef
+        return float(np.sum(resid ** 2))
+
+    association_edges = []
     for i in range(n_pw):
         for j in range(n_pw):
             if i == j: continue
-            # Prepare data: predict j from i's past
-            X = []; y = []
-            for t in range(causal_lag, n_time):
-                X.append([act_mat[t-causal_lag, i]])
+            # Prepare data: predict j's present from j's and i's past
+            y, x_self, x_pred = [], [], []
+            for t in range(association_lag, n_time):
                 y.append(act_mat[t, j])
-            if len(X) < 3: continue
-            X = np.array(X).reshape(-1, 1, 1); y = np.array(y)
+                x_self.append(act_mat[t-association_lag, j])
+                x_pred.append(act_mat[t-association_lag, i])
+            if len(y) < 4:
+                continue
+            y = np.asarray(y, dtype=float)
+            D_base = np.column_stack([np.ones(len(y)), x_self])
+            D_full = np.column_stack([np.ones(len(y)), x_self, x_pred])
 
-            # Train LSTM with i
-            model_full = TemporalLSTM(input_dim=1)
-            opt = AdamW(model_full.parameters(), lr=0.01, weight_decay=1e-4)
-            for _ in range(50):
-                opt.zero_grad()
-                pred = model_full(torch.tensor(X, dtype=torch.float32))
-                loss = F.mse_loss(pred.squeeze(), torch.tensor(y, dtype=torch.float32))
-                loss.backward(); opt.step()
-            err_full = F.mse_loss(
-                model_full(torch.tensor(X, dtype=torch.float32)).squeeze(),
-                torch.tensor(y, dtype=torch.float32)
-            ).item()
+            rss_base = _rss(D_base, y)
+            rss_full = _rss(D_full, y)
+            improvement = rss_base - rss_full
+            if rss_base <= 0 or improvement <= 0:
+                continue
+            if improvement < min_improvement * rss_base:  # >=10% error reduction
+                continue
 
-            # Null model (no i, just mean)
-            err_null = np.mean((y - y.mean())**2)
-
-            # Significance test
-            if err_full < err_null * 0.9:  # 10% improvement
-                err_diffs = []
-                for _ in range(n_perm):
-                    y_perm = np.random.permutation(y)
-                    # Quick test
-                    err_diffs.append(np.mean((y_perm - y_perm.mean())**2) - err_full)
-                p_val = np.mean([1 if d > (err_null - err_full) else 0 for d in err_diffs])
-                if p_val < 0.05:
-                    causal_edges.append((pw_names[i], pw_names[j], causal_lag, p_val))
+            # Permutation test: shuffle the predictor, refit, recompute error
+            n_ge = 0
+            x_pred_arr = np.asarray(x_pred, dtype=float)
+            for _ in range(n_perm):
+                D_perm = np.column_stack([np.ones(len(y)), x_self,
+                                          x_pred_arr[rng.permutation(len(x_pred_arr))]])
+                if (rss_base - _rss(D_perm, y)) >= improvement:
+                    n_ge += 1
+            p_val = (n_ge + 1) / (n_perm + 1)
+            if p_val < 0.05:
+                association_edges.append((pw_names[i], pw_names[j],
+                                          association_lag, float(p_val)))
 
     # Build DiGraph
-    G = nx.DiGraph()    G.add_nodes_from(pw_names)
-    for src, dst, lag, pval in causal_edges:
+    G = nx.DiGraph()
+    G.add_nodes_from(pw_names)
+    for src, dst, lag, pval in association_edges:
         G.add_edge(src, dst, lag=lag, pvalue=pval)
-    return G, causal_edges
+    return G, association_edges
 
 # ═══════════════════════════════════════════════════════════════════════
 # Module F: Report & Interpretability
@@ -335,6 +381,25 @@ def compute_shap_like_importance(vae, rna_data, meta_data, n_top=20):
     return (list(zip(rna_data.index[top_genes], gene_importance[top_genes])),
             list(zip(meta_data.index[top_metabs], metab_importance[top_metabs])))
 
+def latent_time_consistency(Z, time_labels):
+    """Fraction of samples whose nearest neighbour in latent space shares the
+    same timepoint, with the random-chance level, computed from the real
+    latent embedding (used instead of a hard-coded trajectory claim)."""
+    Z = np.asarray(Z, dtype=float)
+    labels = np.asarray(list(time_labels))
+    n = Z.shape[0]
+    if n < 3:
+        return None
+    d = np.sqrt(((Z[:, None, :] - Z[None, :, :]) ** 2).sum(axis=2))
+    np.fill_diagonal(d, np.inf)
+    nn = d.argmin(axis=1)
+    same = float(np.mean(labels[nn] == labels))
+    counts = Counter(labels)
+    chance = float(sum((c / n) ** 2 for c in counts.values()))
+    return {'same_timepoint_nn_fraction': round(same, 4),
+            'chance_level': round(chance, 4),
+            'n_samples': int(n)}
+
 def generate_report(results, output_dir, metadata):
     """Generate comprehensive Markdown report"""
     report_path = os.path.join(output_dir, "developmental_dl_report.md")
@@ -348,7 +413,17 @@ def generate_report(results, output_dir, metadata):
 
         f.write(f"## 2. 发育潜空间 (VAE)\n\n")
         f.write(f"![Developmental Trajectory](umap_developmental.png)\n\n")
-        f.write(f"联合VAE成功捕获从营养生长到分化的连续发育轨迹。\n\n")
+        tc = results.get('latent_time_consistency')
+        if tc:
+            f.write(f"潜空间最近邻同一时间点比例: {tc['same_timepoint_nn_fraction']:.1%} "
+                    f"(随机基线 {tc['chance_level']:.1%}, n={tc['n_samples']})。\n")
+            if tc['same_timepoint_nn_fraction'] > tc['chance_level']:
+                f.write("(该指标提示潜空间与时间点存在关联, 属探索性指标)\n\n")
+            else:
+                f.write("(该指标未高于随机基线, 潜空间未见明显时间结构)\n\n")
+        else:
+            f.write("样本数不足, 未计算潜空间-时间点一致性指标。\n\n")
+
         f.write(f"## 3. 基因共调控模块\n\n")
         f.write(f"共识别 {results.get('n_modules', 5)} 个功能模块。\n\n")
         if 'hubs' in results:
@@ -359,11 +434,14 @@ def generate_report(results, output_dir, metadata):
         f.write(f"\n## 4. 通路活性与级联\n\n")
         f.write(f"![Pathway Activity](pathway_heatmap.png)\n\n")
 
-        f.write(f"## 5. 时序因果推断\n\n")
-        if 'causal_edges' in results and results['causal_edges']:
-            f.write(f"识别到 {len(results['causal_edges'])} 条显著因果边。\n\n")
-            for src, dst, lag, pval in results['causal_edges'][:5]:
-                f.write(f"- **{src}** → **{dst}** (滞后={lag}时间点, p={pval:.3f})\n")
+        f.write(f"## 5. 时序预测关联 (探索性, 非因果)\n\n")
+        if 'association_edges' in results and results['association_edges']:
+            f.write(f"识别到 {len(results['association_edges'])} 条显著关联边 "
+                    f"(Granger-style predictive association, exploratory; 不可解释为因果关系)。\n\n")
+            for src, dst, lag, pval in results['association_edges'][:5]:
+                f.write(f"- **{src}** → **{dst}** (滞后={lag}时间点, permutation p={pval:.3f})\n")
+        else:
+            f.write("未检测到显著的时序预测关联边。\n\n")
 
         f.write(f"\n## 6. 推荐验证靶点\n\n")
         f.write("### Top 5 基因\n")
@@ -383,17 +461,21 @@ def generate_report(results, output_dir, metadata):
 def run_developmental_dl(rna_csv, meta_csv, metadata_csv, pathway_json=None,
                           bgc_gff=None, output_dir="./results", n_joint_genes=300,
                           n_joint_metabs=100, latent_dim=16, n_modules=5,
-                          causal_lag=1, seed=42,
-                          gene_families=None, superfamilies=None):
+                          association_lag=1, seed=42,
+                          gene_families=None, superfamilies=None,
+                          pathway_gene_map=None):
     """
     v4.5 — 支持基因家族模式
     若提供 gene_families ({fam_id: [gene_ids]})，则先聚合到家族级别再分析
+    pathway_gene_map: 真实通路基因集映射 JSON 文件 ({pathway_id: [gene_id, ...]});
+                      通路活性评分必需 (KEGG/eggNOG 导出), 缺失时报错退出。
     """
     set_seed(seed); set_style()
     os.makedirs(output_dir, exist_ok=True)
     results = {'latent_dim': latent_dim, 'n_modules': n_modules}
 
-    print("="*60)    print("  Fungal Developmental Multi-Omics DL Pipeline v4.5")
+    print("="*60)
+    print("  Fungal Developmental Multi-Omics DL Pipeline v4.5")
     print(f"  Output: {output_dir}  |  Seed: {seed}")
     print("="*60)
 
@@ -401,6 +483,20 @@ def run_developmental_dl(rna_csv, meta_csv, metadata_csv, pathway_json=None,
     print("\n[A] Loading data...")
     rna, meta, mdata = load_data(rna_csv, meta_csv, metadata_csv)
     rna_s, meta_s = impute_and_scale(rna, meta)
+
+    # Real pathway → gene-set map (required for pathway activity scoring)
+    pathway_map = None
+    if pathway_gene_map:
+        if not os.path.exists(pathway_gene_map):
+            print(f"错误:缺少真实输入 通路基因集映射文件 {pathway_gene_map}")
+            sys.exit(1)
+        with open(pathway_gene_map) as f:
+            loaded_map = json.load(f)
+        if isinstance(loaded_map, dict) and loaded_map:
+            pathway_map = {str(k): list(v) for k, v in loaded_map.items()}
+        else:
+            print(f"错误:通路基因集映射文件格式错误 (需为 JSON dict: {{pathway_id: [gene_id, ...]}}): {pathway_gene_map}")
+            sys.exit(1)
 
     if gene_families:
         # ── Gene-family mode: aggregate to families first ──
@@ -437,13 +533,14 @@ def run_developmental_dl(rna_csv, meta_csv, metadata_csv, pathway_json=None,
         print(f"  Selected: {len(top_genes)} genes, {len(top_metabs)} metabolites")
 
     jc_df.to_csv(f"{output_dir}/joint_components.csv")
+
     # ═══ Module B: VAE joint latent space ═══
     print("\n[B] Training Joint VAE...")
     g_data = torch.tensor(rna_top.values.T, dtype=torch.float32)
     m_data = torch.tensor(meta_top.values.T, dtype=torch.float32)
     n_samples = g_data.shape[0]
 
-    vae = JointVAE(len(top_genes), len(top_metabs), latent_dim=latent_dim)
+    vae = JointVAE(rna_top.shape[0], meta_top.shape[0], latent_dim=latent_dim)
     opt = AdamW(vae.parameters(), lr=0.001, weight_decay=1e-4)
     scheduler = ReduceLROnPlateau(opt, patience=5, factor=0.5)
     best_loss = float('inf'); patience = 10; no_improve = 0
@@ -475,6 +572,13 @@ def run_developmental_dl(rna_csv, meta_csv, metadata_csv, pathway_json=None,
     time_labels = mdata['TimePoint'] if 'TimePoint' in mdata.columns else pd.Series(range(n_samples))
     plot_umap_with_time(Z_np, time_labels, f"{output_dir}/umap_developmental.png")
 
+    # Quantitative latent-space metric (replaces hard-coded trajectory claims)
+    results['latent_time_consistency'] = latent_time_consistency(Z_np, time_labels)
+    if results['latent_time_consistency']:
+        tc = results['latent_time_consistency']
+        print(f"  Latent/timepoint NN consistency: {tc['same_timepoint_nn_fraction']:.1%} "
+              f"(chance {tc['chance_level']:.1%})")
+
     # ═══ Module C: Attention gene modules ═══
     print("\n[C] Attention-based gene module discovery...")
     mod_assign, hubs, mod_curves, attn_mat = discover_gene_modules(rna_top, n_modules=n_modules)
@@ -482,6 +586,7 @@ def run_developmental_dl(rna_csv, meta_csv, metadata_csv, pathway_json=None,
     results['module_assignment'] = mod_assign
     with open(f"{output_dir}/module_assignment.json", 'w') as f:
         json.dump(mod_assign, f, indent=2)
+
     # Module expression curves plot
     fig, ax = plt.subplots(figsize=(10, 5))
     for mod, curve in mod_curves.items():
@@ -495,7 +600,8 @@ def run_developmental_dl(rna_csv, meta_csv, metadata_csv, pathway_json=None,
     # ═══ Module D: GNN pathway activity ═══
     print("\n[D] GNN pathway activity scoring...")
     prior_graph = create_pathway_prior(rna_top, meta_top, pathway_json)
-    pw_activity = score_pathway_activity(rna_top, meta_top, mod_assign, prior_graph)
+    pw_activity = score_pathway_activity(rna_top, meta_top, mod_assign, prior_graph,
+                                         pathway_map=pathway_map)
     pw_df = pd.DataFrame(pw_activity).T
     pw_df.to_csv(f"{output_dir}/pathway_activity.csv")
     results['pathway_activity'] = pw_df
@@ -507,13 +613,13 @@ def run_developmental_dl(rna_csv, meta_csv, metadata_csv, pathway_json=None,
     ax.set_title("Pathway Activity Heatmap", fontweight='bold', color=PALETTE['primary'])
     plt.tight_layout(); plt.savefig(f"{output_dir}/pathway_heatmap.png", dpi=150); plt.close()
 
-    # ═══ Module E: Causal inference ═══
-    print("\n[E] Temporal causal inference (LSTM Granger)...")
-    causal_G, causal_edges = granger_causal_test(pw_activity, causal_lag, seed=seed)
-    results['causal_graph'] = causal_G
-    results['causal_edges'] = causal_edges
-    nx.write_gml(causal_G, f"{output_dir}/causal_graph.gml")
-    print(f"  Found {len(causal_edges)} significant causal edges")
+    # ═══ Module E: Temporal predictive association (exploratory) ═══
+    print("\n[E] Temporal predictive association (Granger-style, exploratory)...")
+    assoc_G, assoc_edges = granger_association_test(pw_activity, association_lag, seed=seed)
+    results['association_graph'] = assoc_G
+    results['association_edges'] = assoc_edges
+    nx.write_gml(assoc_G, f"{output_dir}/association_graph.gml")
+    print(f"  Found {len(assoc_edges)} significant association edges (exploratory, not causal)")
 
     # ═══ Module F: Report ═══
     print("\n[F] Generating report...")
@@ -525,7 +631,8 @@ def run_developmental_dl(rna_csv, meta_csv, metadata_csv, pathway_json=None,
 
     generate_report(results, output_dir, mdata)
 
-    print("\n" + "="*60)    print(f"  ✅ Pipeline complete!")
+    print("\n" + "="*60)
+    print(f"  ✅ Pipeline complete!")
     print(f"  Results: {output_dir}/")
     print(f"  Report:  {output_dir}/developmental_dl_report.md")
     print("="*60)
@@ -537,19 +644,22 @@ if __name__ == '__main__':
     parser.add_argument('--rna', required=True, help='RNA expression matrix CSV')
     parser.add_argument('--meta', required=True, help='Metabolome abundance CSV')
     parser.add_argument('--metadata', required=True, help='Sample metadata CSV')
-    parser.add_argument('--pathway', default=None, help='Pathway prior JSON')
+    parser.add_argument('--pathway', default=None, help='Pathway prior JSON (graph edges)')
+    parser.add_argument('--pathway-map', default=None,
+                        help='REQUIRED for pathway activity: real pathway gene-set map JSON {pathway_id: [gene_id, ...]}')
     parser.add_argument('--bgc', default=None, help='BGC GFF file')
     parser.add_argument('--output', default='./developmental_results', help='Output directory')
     parser.add_argument('--genes', type=int, default=300, help='Top N genes from O2PLS')
     parser.add_argument('--metabs', type=int, default=100, help='Top N metabolites from O2PLS')
     parser.add_argument('--latent-dim', type=int, default=16, help='VAE latent dimension')
     parser.add_argument('--modules', type=int, default=5, help='Number of gene modules')
-    parser.add_argument('--lag', type=int, default=1, help='Causal lag')
+    parser.add_argument('--lag', type=int, default=1, help='Association lag (exploratory Granger-style test)')
     parser.add_argument('--seed', type=int, default=42, help='Random seed')
     args = parser.parse_args()
 
     run_developmental_dl(
         args.rna, args.meta, args.metadata, args.pathway, args.bgc,
         args.output, args.genes, args.metabs, args.latent_dim,
-        args.modules, args.lag, args.seed
+        args.modules, args.lag, args.seed,
+        pathway_gene_map=args.pathway_map
     )

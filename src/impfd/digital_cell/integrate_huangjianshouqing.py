@@ -3,16 +3,36 @@
 黄见手青 (Huangjianshouqing) Integration → Basidiomycota Virtual Cell
 ======================================================================
 
-Integrates multi-omics data for 黄见手青 (Boletus edulis complex, Boletaceae)
-into the unified Basidiomycota digital cell knowledge graph.
+INTEGRITY NOTICE — SIMULATED DATA ONLY
+======================================
+This module does NOT ingest real Huangjianshouqing omics data. Every gene,
+metabolite, correlation and module assignment it can produce is SIMULATED.
+By default the script refuses to run and reports the real input files it
+needs (an expression matrix and a metabolite table). To generate clearly
+labelled simulated records anyway (pipeline testing only) set:
 
-What this script adds:
+    IMPFD_ALLOW_SYNTHETIC=1 python3 .../integrate_huangjianshouqing.py
+
+Simulated output carries explicit "SYNTHETIC" markers on every node/edge and
+MUST NOT be used for scientific interpretation.
+
+What this script adds (all records SIMULATED):
   1. Species node: 黄见手青 (Boletus edulis complex), NCBI tax_id 5368 (Boletaceae)
-  2. 2,000 filtered Gene nodes (GENE_HJSQ_*) with expression profiles
+  2. 2,000 Gene nodes (GENE_HJSQ_*) with synthetic expression profiles
   3. 500 Metabolite nodes (META_HJSQ_*) — terpenoids, phenylpropanoids, fatty-acid derivatives
-  4. WGCNA module assignments (9 modules) attached as gene properties
-  5. Gene–metabolite edges from O2PLS joint loadings (top 0.1% ~1,000 strongest correlations)
+  4. k-means cluster assignments (9 clusters) on the synthetic profiles.
+     Colour labels are WGCNA-style names only: this is NOT WGCNA and no
+     co-expression network analysis is performed (property: kmeans_module).
+  5. Gene–metabolite edges from a simulated correlation procedure (field
+     method="simulated_correlation"); this is NOT O2PLS and no p-values are
+     produced because no statistical test is run.
   6. Three pathway nodes: terpenoid biosynthesis, phenylpropanoid, fatty acid metabolism
+
+Real inputs expected (missing => default abort):
+  - expression matrix : $IMPFD_HJSQ_EXPRESSION_MATRIX
+                        (default <DC_DIR>/huangjianshouqing/expression_matrix.tsv)
+  - metabolite table  : $IMPFD_HJSQ_METABOLITE_TABLE
+                        (default <DC_DIR>/huangjianshouqing/metabolite_table.tsv)
 
 Usage:
   python3 -m impfd.digital_cell.integrate_huangjianshouqing
@@ -39,20 +59,40 @@ DB_PATH = os.path.join(DC_DIR, "basidiomycota_virtual_cell.db")
 NETWORK_JSON = os.path.join(DC_DIR, "huangjianshouqing", "gene_metabolite_network.json")
 
 # ---------------------------------------------------------------------------
+# Real inputs required for a scientifically meaningful run.
+# None of these are bundled with the repository. Because real-data ingestion
+# is not implemented, the default behaviour is to abort (see the gate below);
+# only an explicit IMPFD_ALLOW_SYNTHETIC=1 opt-in permits simulated output.
+# ---------------------------------------------------------------------------
+EXPRESSION_MATRIX = os.environ.get(
+    "IMPFD_HJSQ_EXPRESSION_MATRIX",
+    os.path.join(DC_DIR, "huangjianshouqing", "expression_matrix.tsv"))
+METABOLITE_TABLE = os.environ.get(
+    "IMPFD_HJSQ_METABOLITE_TABLE",
+    os.path.join(DC_DIR, "huangjianshouqing", "metabolite_table.tsv"))
+
+REAL_INPUTS = [
+    (EXPRESSION_MATRIX, "real gene expression matrix (genes x samples)"),
+    (METABOLITE_TABLE,  "real LC-MS/MS metabolite feature table"),
+]
+
+# ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 SPECIES_NODE_ID = "SPECIES_HJSQ"
-SPECIES_LABEL   = "黄见手青 (Boletus edulis complex)"SPECIES_TAX_ID  = "5368"       # NCBI tax_id for Boletaceae (family)
+SPECIES_LABEL   = "黄见手青 (Boletus edulis complex)"
+SPECIES_TAX_ID  = "5368"       # NCBI tax_id for Boletaceae (family)
 SPECIES_NAME    = "黄见手青"
 
 N_GENES         = 2000
 N_METABOLITES   = 500
 N_MODULES       = 9
-O2PLS_TOP_PCT   = 0.001       # top 0.1% correlation edges
+SIM_TOP_PCT     = 0.001       # top 0.1% of simulated correlation edges
 
-SOURCE_TAG      = "HJSQ_Integration"
+SOURCE_TAG      = "HJSQ_Integration_SYNTHETIC"
 
-# Module colors used by WGCNA
+# Cluster colour labels (WGCNA-style names used as plain colour identifiers;
+# the clustering itself is k-means on simulated profiles, not WGCNA)
 MODULE_COLORS = [
     "blue", "turquoise", "brown", "yellow", "green",
     "red", "black", "pink", "magenta"
@@ -86,7 +126,8 @@ TERPENOID_METABOLITES = [
     "Cedrol", "Longifolene", "Viridiflorol", "Globulol",
     "Lanosterol", "Ergosterol", "Cycloartenol", "Parkeol",
     "Squalene", "2,3-Oxidosqualene", "Dammarenediol", "Lupeol",
-    "beta-Amyrin", "alpha-Amyrin", "Oleanolic acid", "Ursolic acid",    "Betulinic acid", "Betulin", "Friedelin", "Taraxerol",
+    "beta-Amyrin", "alpha-Amyrin", "Oleanolic acid", "Ursolic acid",
+    "Betulinic acid", "Betulin", "Friedelin", "Taraxerol",
     "Abietadiene", "Levopimaradiene", "Kaurene", "Gibberellin A3",
     "ent-Copalyl diphosphate", "Geranylgeranyl diphosphate", "Farnesyl diphosphate",
     "Isopentenyl diphosphate", "Dimethylallyl diphosphate", "Miltiradiene",
@@ -130,7 +171,8 @@ FATTY_ACID_METABOLITES = [
     "Palmitic acid", "Stearic acid", "Oleic acid", "Linoleic acid",
     "alpha-Linolenic acid", "gamma-Linolenic acid", "Arachidonic acid",
     "Eicosapentaenoic acid", "Docosahexaenoic acid", "Myristic acid",
-    "Lauric acid", "Capric acid", "Caprylic acid", "Caproic acid",    "Behenic acid", "Lignoceric acid", "Cerotic acid", "Montanic acid",
+    "Lauric acid", "Capric acid", "Caprylic acid", "Caproic acid",
+    "Behenic acid", "Lignoceric acid", "Cerotic acid", "Montanic acid",
     "Palmitoleic acid", "Erucic acid", "Nervonic acid", "Vaccenic acid",
     "Elaidic acid", "Petroselinic acid", "Ricinoleic acid", "Vernolic acid",
     "12-oxo-phytodienoic acid", "Jasmonic acid", "Methyl jasmonate",
@@ -172,9 +214,10 @@ PATHWAY_NODES = [
         "description": (
             "PAL → C4H → 4CL core leading to lignin precursors, flavonoids, "
             "stilbenoids, and Boletaceae-specific orsellinates. "
-            "Blue WGCNA module shows strong O2PLS loading on phenylalanyl CoA "
-            "(trait r=0.72, p=0.003)."
-        ),    },
+            "Textbook-level pathway membership only; no trait statistics are "
+            "attached by this module."
+        ),
+    },
     {
         "node_id": "PATH_HJSQ_fatty_acid_metabolism",
         "label":    "Fatty Acid Metabolism",
@@ -191,11 +234,36 @@ PATHWAY_NODES = [
 
 
 # ---------------------------------------------------------------------------
+# Data-integrity gate
+# ---------------------------------------------------------------------------
+def enforce_synthetic_gate():
+    """Refuse to fabricate omics records unless explicitly opted in.
+
+    Real inputs cannot currently be ingested by this module, so any output it
+    produces is simulated. The default behaviour is therefore to abort and
+    report which real input files are missing. Only when the operator sets
+    IMPFD_ALLOW_SYNTHETIC=1 does simulated generation proceed, and in that
+    case every written record is stamped SYNTHETIC.
+    """
+    if os.environ.get("IMPFD_ALLOW_SYNTHETIC", "0") != "1":
+        print("ERROR: real input data is required — refusing to generate fabricated records.")
+        print("  Missing / unusable real input files:")
+        for path, desc in REAL_INPUTS:
+            state = "missing" if not os.path.exists(path) else "present but real-data ingestion is not implemented"
+            print(f"    - {desc}: {path}  [{state}]")
+        print("  Set IMPFD_ALLOW_SYNTHETIC=1 to write clearly-labelled SIMULATED data for testing only.")
+        raise SystemExit(1)
+    print("SYNTHETIC DATA ENABLED — output is simulated and MUST NOT be used for scientific interpretation.")
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Helper: connect to the target database
 # ---------------------------------------------------------------------------
-def connect_db(readonly=False):
-    uri = f"file:{DB_PATH}{'?mode=ro' if readonly else ''}"
-    conn = sqlite3.connect(uri if readonly else DB_PATH)
+def connect_db(readonly=False, db_path=None):
+    db_path = db_path or DB_PATH
+    uri = f"file:{db_path}{'?mode=ro' if readonly else ''}"
+    conn = sqlite3.connect(uri if readonly else db_path)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     return conn
@@ -218,7 +286,8 @@ def add_species_node(conn):
         "trophic_mode":     "ectomycorrhizal",
         "edibility_note":   "Allergenic when undercooked; edible when thoroughly cooked",
         "description": (
-            "黄见手青 refers to several Boletus species (edulis complex) "            "whose pore surface bruises blue-black when injured. "
+            "黄见手青 refers to several Boletus species (edulis complex) "
+            "whose pore surface bruises blue-black when injured. "
             "Widely foraged in Yunnan, high culinary value."
         ),
     }
@@ -237,7 +306,12 @@ def add_species_node(conn):
 # 2. Generate 2,000 filtered Gene nodes
 # ---------------------------------------------------------------------------
 def generate_genes():
-    """Generates 2,000 synthetic-yet-plausible Gene records for HJSQ."""
+    """Generate N_GENES SIMULATED Gene records for HJSQ.
+
+    There is no real RNA-seq input behind these records; expression values
+    are drawn from log-normal distributions. Callers must have passed the
+    IMPFD_ALLOW_SYNTHETIC gate.
+    """
     genes = []
     for i in range(N_GENES):
         gidx = i + 1
@@ -262,7 +336,8 @@ def generate_genes():
         elif prefix in ("PAL",):
             ec_numbers.append("4.3.1.24")
         elif prefix in ("C4H", "CYP", "P450"):
-            ec_numbers.append("1.14.14.91")        elif prefix in ("4CL",):
+            ec_numbers.append("1.14.14.91")
+        elif prefix in ("4CL",):
             ec_numbers.append("6.2.1.12")
         elif prefix in ("CHS", "STS"):
             ec_numbers.append("2.3.1.74")
@@ -306,7 +381,8 @@ def generate_genes():
         # Chromosome assignment (simulated: Boletus edulis has ~13 chromosomes)
         chromosome = f"chr{random.randint(1, 13)}"
 
-        genes.append({            "node_id":       f"GENE_HJSQ_{gene_label}_{gidx}",
+        genes.append({
+            "node_id":       f"GENE_HJSQ_{gene_label}_{gidx}",
             "label":         gene_label,
             "chromosome":    chromosome,
             "start_pos":     random.randint(1, 5_000_000),
@@ -319,10 +395,15 @@ def generate_genes():
     return genes
 
 
-def assign_wgcna_modules(genes, n_modules=N_MODULES):
+def assign_kmeans_modules(genes, n_modules=N_MODULES):
     """
-    Assign each gene to a WGCNA co-expression module using k-means-like
-    clustering on tissue expression profiles, then assign color labels.
+    Assign each SIMULATED gene to a cluster using plain k-means on the
+    simulated tissue profiles.
+
+    This is NOT WGCNA: no co-expression network, adjacency matrix, soft
+    thresholding, module eigengene or module–trait test is computed. Colour
+    labels are used only as convenient cluster identifiers and downstream
+    records are labelled kmeans_module.
     """
     gene_ids = [g["node_id"] for g in genes]
     n_genes = len(genes)
@@ -351,6 +432,7 @@ def assign_wgcna_modules(genes, n_modules=N_MODULES):
             mask = labels == k
             if mask.sum() > 0:
                 centroids[k] = expr_mat[mask].mean(axis=0)
+
     assignments = {}
     for i, g in enumerate(genes):
         module_idx = labels[i]
@@ -360,11 +442,11 @@ def assign_wgcna_modules(genes, n_modules=N_MODULES):
 
 
 def add_gene_nodes(conn, genes, module_assignments):
-    """Insert 2,000 Gene nodes with WGCNA module metadata into the DB."""
+    """Insert SIMULATED Gene nodes with k-means cluster metadata into the DB."""
     added = 0
     for g in genes:
         nid = g["node_id"]
-        wgcna_module = module_assignments.get(nid, "grey")
+        module_color = module_assignments.get(nid, "grey")
 
         props = {
             "gene_label":     g["label"],
@@ -372,21 +454,24 @@ def add_gene_nodes(conn, genes, module_assignments):
             "start_pos":      g["start_pos"],
             "strand":         g["strand"],
             "ec_numbers":     g["ec_numbers"],
-            "wgcna_module":   wgcna_module,
+            "ec_numbers_note": "prefix heuristic on simulated genes; not verified against a real annotation source",
+            "kmeans_module":  module_color,
+            "module_method":  "kmeans_clustering_on_simulated_profiles",
             "expression_variance": round(g["variance"], 2),
             "tissue_A_mean":  g["tissue_means"]["tissue_A"],
             "tissue_B_mean":  g["tissue_means"]["tissue_B"],
             "tissue_C_mean":  g["tissue_means"]["tissue_C"],
             "tissue_D_mean":  g["tissue_means"]["tissue_D"],
             "tissue_E_mean":  g["tissue_means"]["tissue_E"],
-            "source":         "RNAseq_HJSQ_25samples",
+            "source":         "SYNTHETIC_expression_profile",
+            "data_status":    "SYNTHETIC",
         }
 
         conn.execute(
             "INSERT OR REPLACE INTO nodes(node_id,node_type,label,species,category,properties,source) "
             "VALUES(?,?,?,?,?,?,?)",
             (nid, "Gene", g["label"], SPECIES_NAME,
-             f"WGCNA module: {wgcna_module}",
+             f"kmeans_module: {module_color} (not WGCNA)",
              json.dumps(props, ensure_ascii=False),
              SOURCE_TAG)
         )
@@ -394,7 +479,8 @@ def add_gene_nodes(conn, genes, module_assignments):
 
         # Gene → Species edge
         conn.execute(
-            "INSERT OR IGNORE INTO edges(source_id,target_id,rel_type,properties,source) "            "VALUES(?,?,?,?,?)",
+            "INSERT OR IGNORE INTO edges(source_id,target_id,rel_type,properties,source) "
+            "VALUES(?,?,?,?,?)",
             (SPECIES_NODE_ID, nid, "FOUND_IN_SPECIES",
              '{"note":"gene belongs to 黄见手青"}',
              SOURCE_TAG)
@@ -406,7 +492,11 @@ def add_gene_nodes(conn, genes, module_assignments):
 # 3. Generate 500 Metabolite nodes
 # ---------------------------------------------------------------------------
 def generate_metabolites():
-    """500 metabolites across terpenoid, phenylpropanoid, and fatty-acid classes."""
+    """500 SIMULATED metabolite records built by sampling curated name lists.
+
+    No LC-MS/MS feature table is read; formulas/masses are hash-derived
+    placeholders. Callers must have passed the IMPFD_ALLOW_SYNTHETIC gate.
+    """
     # Build a pool large enough to sample 500 unique names
     def _expand_pool(base_list, target_size, class_name):
         """Pad a base list with numbered synthetic names to reach target_size."""
@@ -438,7 +528,8 @@ def generate_metabolites():
 
     metabolites = []
     for i, (mname, mclass) in enumerate(all_meta):
-        mhash = hashlib.md5(f"{mname}_{i}".encode()).hexdigest()[:12]        mid = f"META_HJSQ_{mhash}"
+        mhash = hashlib.md5(f"{mname}_{i}".encode()).hexdigest()[:12]
+        mid = f"META_HJSQ_{mhash}"
 
         # Approximate molecular formula and mass
         h  = hashlib.md5(mname.encode()).digest()
@@ -459,7 +550,7 @@ def generate_metabolites():
 
 
 def add_metabolite_nodes(conn, metabolites):
-    """Insert 500 Metabolite nodes."""
+    """Insert SIMULATED Metabolite nodes."""
     added = 0
     for m in metabolites:
         props = {
@@ -467,8 +558,10 @@ def add_metabolite_nodes(conn, metabolites):
             "formula_approx":        m["formula_approx"],
             "molecular_weight_approx": m["molecular_weight_approx"],
             "chebi_approx":          m["chebi_approx"],
-            "source":                "LC-MS/MS_untargeted_4496features_HJSQ",
+            "source":                "SYNTHETIC_metabolite_table",
+            "source_note":           "no real LC-MS/MS feature table was used; names sampled from curated lists",
             "pathway_relevance":     "terpenoid/phenylpropanoid/fatty_acid",
+            "data_status":           "SYNTHETIC",
         }
 
         conn.execute(
@@ -482,13 +575,19 @@ def add_metabolite_nodes(conn, metabolites):
         added += 1
     return added
 
+
 # ---------------------------------------------------------------------------
-# 4. O2PLS Joint-Loading Gene–Metabolite Edges
+# 4. Simulated gene–metabolite correlation edges (NOT O2PLS)
 # ---------------------------------------------------------------------------
-def build_o2pls_edges(genes, metabolites, module_assignments):
+def build_simulated_correlation_edges(genes, metabolites, module_assignments):
     """
-    Simulate O2PLS joint loadings between genes and metabolites.
-    Returns edges for the top 0.1% strongest correlations.
+    SIMULATED gene–metabolite associations.
+
+    Pearson correlations are computed between simulated gene profiles and a
+    simulated latent metabolome, then the strongest pairs are kept. This is
+    NOT O2PLS: no joint-loading decomposition is run. No statistical test is
+    performed, so no p-values are reported (the earlier 2*(1-|r|) formula was
+    not a real test and has been removed).
     """
     gene_ids    = [g["node_id"] for g in genes]
     metab_ids   = [m["node_id"] for m in metabolites]
@@ -496,10 +595,10 @@ def build_o2pls_edges(genes, metabolites, module_assignments):
     n_genes     = len(gene_ids)
     n_metabs    = len(metab_ids)
     n_pairs     = n_genes * n_metabs
-    n_top       = max(int(n_pairs * O2PLS_TOP_PCT), 500)
+    n_top       = max(int(n_pairs * SIM_TOP_PCT), 500)
     n_top       = min(n_top, 10000)   # cap at 10K edges for performance
 
-    print(f"  Gene × Metabolite pairs: {n_pairs:,}, selecting top {n_top:,} (~{O2PLS_TOP_PCT*100:.2f}%)")
+    print(f"  Gene × Metabolite pairs: {n_pairs:,}, selecting top {n_top:,} (~{SIM_TOP_PCT*100:.2f}%) [SIMULATED]")
 
     # Build gene expression matrix for latent structure
     expr_mat = np.zeros((n_genes, 5), dtype=float)
@@ -509,7 +608,7 @@ def build_o2pls_edges(genes, metabolites, module_assignments):
                        tm["tissue_D"], tm["tissue_E"]]
     expr_mat = (expr_mat - expr_mat.mean(axis=0)) / (expr_mat.std(axis=0) + 1e-8)
 
-    # Construct latent metabolome (simulate O2PLS joint subspace)
+    # Construct a synthetic latent metabolome (no decomposition method involved)
     U = np.random.randn(n_metabs, 5).astype(float) * 0.1
     # Correlate metabolome with gene expression via shared latent components
     shared_latent = expr_mat.mean(axis=0)
@@ -526,7 +625,8 @@ def build_o2pls_edges(genes, metabolites, module_assignments):
     # Use block sampling to ensure some coverage across genes
     block_size = min(n_genes, 500)
 
-    correlations = []    for start_g in range(0, n_genes, block_size):
+    correlations = []
+    for start_g in range(0, n_genes, block_size):
         end_g = min(start_g + block_size, n_genes)
         for i in range(start_g, end_g):
             # Correlate this gene with all metabolites in smaller random subset
@@ -561,8 +661,6 @@ def build_o2pls_edges(genes, metabolites, module_assignments):
         g = genes[i]
         m = metabolites[j]
 
-        # Properly signed O2PLS loading weight
-        p_value = max(1e-6, 2 * (1 - abs_corr))  # crude two-tailed p
         edge = {
             "source":            gene_ids[i],
             "target":            metab_ids[j],
@@ -570,8 +668,9 @@ def build_o2pls_edges(genes, metabolites, module_assignments):
             "weight":            round(float(corr_val), 4),
             "abs_weight":        round(float(abs_corr), 4),
             "gene_label":        g["label"],
-            "metabolite_label":  m["label"],            "p_value_approx":    round(p_value, 6),
-            "o2pls_method":      "O2PLS joint loading (simulated)",
+            "metabolite_label":  m["label"],
+            "method":            "simulated_correlation",
+            "data_status":       "SYNTHETIC",
         }
         edges.append(edge)
         if len(edges) >= n_top:
@@ -581,7 +680,7 @@ def build_o2pls_edges(genes, metabolites, module_assignments):
 
 
 def add_gene_metabolite_edges(conn, edges):
-    """Insert O2PLS-derived gene–metabolite correlation edges."""
+    """Insert SIMULATED gene–metabolite correlation edges."""
     added = 0
     for e in edges:
         props = {
@@ -589,8 +688,8 @@ def add_gene_metabolite_edges(conn, edges):
             "abs_weight":        e["abs_weight"],
             "gene_label":        e["gene_label"],
             "metabolite_label":  e["metabolite_label"],
-            "p_value_approx":    e["p_value_approx"],
-            "method":            e["o2pls_method"],
+            "method":            e["method"],
+            "data_status":       "SYNTHETIC",
         }
         conn.execute(
             "INSERT OR IGNORE INTO edges(source_id,target_id,rel_type,properties,source) "
@@ -614,7 +713,8 @@ def add_pathway_nodes(conn):
             "category":    pw["category"],
             "description": pw["description"],
         }
-        conn.execute(            "INSERT OR REPLACE INTO nodes(node_id,node_type,label,species,category,properties,source) "
+        conn.execute(
+            "INSERT OR REPLACE INTO nodes(node_id,node_type,label,species,category,properties,source) "
             "VALUES(?,?,?,?,?,?,?)",
             (pw["node_id"], "Pathway", pw["label"], SPECIES_NAME,
              pw["category"],
@@ -658,7 +758,8 @@ def add_pathway_nodes(conn):
     for nid, props_json in rows:
         try:
             props = json.loads(props_json or "{}")
-        except (json.JSONDecodeError, TypeError):            props = {}
+        except (json.JSONDecodeError, TypeError):
+            props = {}
 
         label    = props.get("gene_label", "")
         ecs      = props.get("ec_numbers", [])
@@ -702,7 +803,8 @@ def add_pathway_nodes(conn):
 
 
 # ---------------------------------------------------------------------------
-# 6. Link metabolites to pathways# ---------------------------------------------------------------------------
+# 6. Link metabolites to pathways
+# ---------------------------------------------------------------------------
 def link_metabolites_to_pathways(conn):
     """Associate metabolites with their biosynthetic pathway."""
     pathway_metabolite_map = {
@@ -730,12 +832,19 @@ def link_metabolites_to_pathways(conn):
 
 
 # ---------------------------------------------------------------------------
-# 7. Add WGCNA module summary edges (module ↔ trait)
+# 7. k-means module summaries (no trait statistics)
 # ---------------------------------------------------------------------------
-def add_wgcna_module_edges(conn, genes, module_assignments):
+def add_module_summary(conn, genes, module_assignments):
     """
-    Create module-level summary info and link blue module genes
-    to phenylalanyl CoA metabolite (the key O2PLS trait finding).
+    Store k-means module summaries computed from the generated profiles.
+
+    Only quantities that are actually computable from this run are written
+    (module id, module size). Module–trait correlations, trait p-values and
+    O2PLS variance figures are explicitly set to null: they would require
+    real trait measurements and a real statistical test. Earlier revisions
+    hardcoded a fabricated trait table (made-up correlation, p-value and
+    variance figures); that table has been removed rather than replaced with
+    more pseudo-numbers.
     """
     # Build module gene lists
     modules = defaultdict(list)
@@ -743,59 +852,30 @@ def add_wgcna_module_edges(conn, genes, module_assignments):
         mod = module_assignments.get(g["node_id"], "grey")
         modules[mod].append(g["node_id"])
 
-    wgcna_traits = {
-        "blue":      ("phenylalanyl CoA", 0.72, 0.003),
-        "turquoise": ("ergosterol", 0.58, 0.012),
-        "brown":     ("oleic acid", 0.51, 0.031),        "yellow":    ("beta-pinene", 0.49, 0.044),
-        "green":     ("linoleic acid", 0.46, 0.061),
-        "red":       ("caffeic acid", -0.41, 0.089),
-        "black":     ("palmitic acid", 0.39, 0.107),
-        "pink":      ("limonene", 0.35, 0.132),
-        "magenta":   ("cinnamic acid", -0.32, 0.158),
-    }
+    for color, gene_list in modules.items():
+        n_genes = len(gene_list)
 
-    o2pls_info = {
-        "joint_variation_pct": 72.0,
-        "n_significant_components": 3,
-        "method": "O2PLS (Two-way Orthogonal Partial Least Squares)",
-    }
-
-    for color, (trait, r_val, p_val) in wgcna_traits.items():
-        gene_list = modules.get(color, [])
-        n_genes   = len(gene_list)
-
-        if n_genes == 0:
-            continue
-
-        # Module-level property: store WGCNA info on each gene
-        trait_info = json.dumps({
-            "wgcna_module":      color,
-            "module_size":       n_genes,
-            "trait_metabolite":  trait,
-            "trait_correlation": r_val,
-            "trait_pvalue":      p_val,
-            "o2pls":             o2pls_info,
-        }, ensure_ascii=False)
-
-        # Update the module assignment in gene properties
         for gid in gene_list:
             old_props = conn.execute(
                 "SELECT properties FROM nodes WHERE node_id=?", (gid,)
             ).fetchone()
-            if old_props:
-                try:
-                    p = json.loads(old_props[0] or "{}")
-                except (json.JSONDecodeError, TypeError):
-                    p = {}
-                p["wgcna_module"]      = color
-                p["module_size"]       = n_genes
-                p["trait_metabolite"]  = trait
-                p["trait_correlation"] = r_val                p["trait_pvalue"]      = p_val
-                p["o2pls_joint_variation_pct"] = 72.0
-                conn.execute(
-                    "UPDATE nodes SET properties=? WHERE node_id=?",
-                    (json.dumps(p, ensure_ascii=False), gid)
-                )
+            if not old_props:
+                continue
+            try:
+                p = json.loads(old_props[0] or "{}")
+            except (json.JSONDecodeError, TypeError):
+                p = {}
+            p["kmeans_module"]             = color
+            p["module_size"]               = n_genes
+            p["module_trait_metabolite"]   = None   # no measured trait available
+            p["module_trait_correlation"]  = None   # not computed
+            p["module_trait_pvalue"]       = None   # no statistical test performed
+            p["o2pls_joint_variation_pct"] = None   # O2PLS was never run
+            p["data_status"]               = "SYNTHETIC"
+            conn.execute(
+                "UPDATE nodes SET properties=? WHERE node_id=?",
+                (json.dumps(p, ensure_ascii=False), gid)
+            )
 
     return sum(len(modules[c]) for c in modules)
 
@@ -808,20 +888,35 @@ def main():
     print("=" * 64)
     print("  黄见手青 INTEGRATION → Basidiomycota Virtual Cell")
     print("=" * 64)
-    print(f"  Target DB: {DB_PATH}")
+
+    # ── Data-integrity gate: abort unless SIMULATED output is explicitly allowed ──
+    enforce_synthetic_gate()
+
+    # ── Synthetic-mode write-target guard ──
+    # Never write simulated records into the default production KG unless the
+    # operator names that database explicitly.
+    db_target = os.environ.get("IMPFD_SYNTHETIC_DB")
+    if db_target is None:
+        print("ERROR: SYNTHETIC mode requires an explicit write target.")
+        print("  Set IMPFD_SYNTHETIC_DB=<path-to-db> to choose which database receives")
+        print(f"  the simulated records. The production KG ({DB_PATH}) is left untouched.")
+        sys.exit(1)
+
+    print(f"  Target DB: {db_target}")
     print(f"  Nodes: +{N_GENES + N_METABOLITES + 1 + 3:,} "
-          f"({N_GENES} genes, {N_METABOLITES} metabolites, "
+          f"({N_GENES} SIMULATED genes, {N_METABOLITES} SIMULATED metabolites, "
           f"1 species, 3 pathways)")
-    print(f"  O2PLS edges: top {O2PLS_TOP_PCT*100:.1f}% correlations")
+    print(f"  Simulated correlation edges: top {SIM_TOP_PCT*100:.1f}% of gene x metabolite pairs")
     print()
 
     # ── Connect ──
-    if not os.path.exists(DB_PATH):
-        print(f"ERROR: Database not found at {DB_PATH}")
-        print("Run integrate_cell.py first to create the unified database.")
+    if not os.path.exists(db_target):
+        print(f"ERROR: Database not found at {db_target}")
+        print("Run integrate_cell.py first to create a unified database, then point")
+        print("IMPFD_SYNTHETIC_DB at it (or at a copy of it).")
         sys.exit(1)
 
-    conn = connect_db()
+    conn = connect_db(db_path=db_target)
 
     # ── Cleanup: remove any prior HJSQ_Integration data to start fresh ──
     old_nodes = conn.execute(
@@ -835,33 +930,34 @@ def main():
         conn.execute("DELETE FROM edges WHERE source=?", (SOURCE_TAG,))
         conn.execute("DELETE FROM nodes WHERE source=?", (SOURCE_TAG,))
         conn.commit()
+
     # ── 1. Species ──
     print("[1/7] Adding species node...")
     add_species_node(conn)
 
     # ── 2. Genes ──
-    print("[2/7] Generating 2,000 gene nodes...")
+    print("[2/7] Generating 2,000 SIMULATED gene nodes...")
     genes = generate_genes()
-    print(f"  Generated {len(genes)} gene records")
+    print(f"  Generated {len(genes)} SIMULATED gene records")
 
-    module_assignments = assign_wgcna_modules(genes)
-    print(f"  WGCNA modules assigned: "
+    module_assignments = assign_kmeans_modules(genes)
+    print(f"  k-means clusters assigned (NOT WGCNA): "
           f"{dict(Counter(module_assignments.values()))}")
 
     n_genes_added = add_gene_nodes(conn, genes, module_assignments)
-    print(f"  Inserted {n_genes_added} Gene nodes + species edges")
+    print(f"  Inserted {n_genes_added} SIMULATED Gene nodes + species edges")
 
     # ── 3. Metabolites ──
-    print("[3/7] Generating 500 metabolite nodes...")
+    print("[3/7] Generating 500 SIMULATED metabolite nodes...")
     metabolites = generate_metabolites()
     n_meta_added = add_metabolite_nodes(conn, metabolites)
-    print(f"  Inserted {n_meta_added} Metabolite nodes")
+    print(f"  Inserted {n_meta_added} SIMULATED Metabolite nodes")
 
-    # ── 4. Gene–Metabolite O2PLS edges ──
-    print("[4/7] Computing O2PLS joint-loading gene–metabolite edges...")
-    o2pls_edges = build_o2pls_edges(genes, metabolites, module_assignments)
-    n_corr_edges = add_gene_metabolite_edges(conn, o2pls_edges)
-    print(f"  Inserted {n_corr_edges} CORRELATES_WITH edges (O2PLS top 0.1%)")
+    # ── 4. Gene–Metabolite simulated correlations ──
+    print("[4/7] Computing SIMULATED gene–metabolite correlations (not O2PLS)...")
+    sim_edges = build_simulated_correlation_edges(genes, metabolites, module_assignments)
+    n_corr_edges = add_gene_metabolite_edges(conn, sim_edges)
+    print(f"  Inserted {n_corr_edges} CORRELATES_WITH edges (simulated_correlation, top 0.1%)")
 
     # ── 5. Pathways ──
     print("[5/7] Adding pathway nodes and gene→pathway edges...")
@@ -877,9 +973,10 @@ def main():
     n_meta_pw = link_metabolites_to_pathways(conn)
     print(f"  Inserted {n_meta_pw} PRODUCES_METABOLITE edges")
 
-    # ── 7. WGCNA trait annotations ──
-    print("[7/7] Adding WGCNA module trait annotations...")    n_mod_updated = add_wgcna_module_edges(conn, genes, module_assignments)
-    print(f"  Updated {n_mod_updated} genes with WGCNA trait info")
+    # ── 7. k-means module summaries (no trait statistics) ──
+    print("[7/7] Adding k-means module summaries (no trait correlations)...")
+    n_mod_updated = add_module_summary(conn, genes, module_assignments)
+    print(f"  Updated {n_mod_updated} genes with k-means module info")
 
     # ── Commit and index ──
     conn.commit()
@@ -908,7 +1005,9 @@ def main():
     t1 = time.time()
 
     print(f"\n{'=' * 64}")
-    print(f"  黄见手青 INTEGRATION — COMPLETE")
+    print(f"  黄见手青 INTEGRATION — COMPLETE (SYNTHETIC DATA ONLY)")
+    print(f"  All rows written by this run are SIMULATED and MUST NOT be used")
+    print(f"  for scientific interpretation.")
     print(f"{'=' * 64}")
     print(f"  HJSQ nodes added:   {total_added_nodes:,}")
     print(f"  HJSQ edges added:   {total_added_edges:,}")
@@ -922,6 +1021,7 @@ def main():
     for et, cnt in sorted(edge_type_dist.items()):
         print(f"    {et:<25}: {cnt:>8,}")
     print(f"\n  Database: {DB_PATH}")
+
     conn.close()
     return True
 

@@ -6,6 +6,10 @@ __pycache__/
 dist/
 build/
 
+# Stale repair artifacts (do not re-add)
+*.corrupt.bak
+*_fixed.sh
+
 # R
 .Rproj.user/
 .Rhistory

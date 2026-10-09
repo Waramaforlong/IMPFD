@@ -42,7 +42,8 @@ except ImportError:
     sys.exit("ERROR: Biopython required.")
 
 try:
-    import pandas as pd    import numpy as np
+    import pandas as pd
+    import numpy as np
 except ImportError:
     sys.exit("ERROR: pandas + numpy required.")
 
@@ -87,6 +88,7 @@ def analyze_genome_architecture(genome_dir, output_dir, logger):
         n_contigs = 0
         n_gaps = 0
         n_ns = 0
+
         for rec in SeqIO.parse(fna_file, "fasta"):
             seq = str(rec.seq).upper()
             length = len(seq)
@@ -130,7 +132,8 @@ def analyze_genome_architecture(genome_dir, output_dir, logger):
     gs_df = pd.DataFrame(genome_stats)
 
     # Figure 1: Genome size comparison
-    fig, axes = plt.subplots(1, 3, figsize=(18, 6))    sp_names = gs_df["species"].tolist()
+    fig, axes = plt.subplots(1, 3, figsize=(18, 6))
+    sp_names = gs_df["species"].tolist()
     colors = [palette[i % len(palette)] for i in range(len(sp_names))]
 
     axes[0].barh(sp_names, gs_df["total_size_mb"], color=colors, edgecolor="#333333", linewidth=0.3)
@@ -174,7 +177,8 @@ def analyze_gene_density(gff_dir, genome_dir, output_dir, logger, window_size=50
 
         with open(gff_file) as fh:
             for line in fh:
-                if line.startswith("#"):                    continue
+                if line.startswith("#"):
+                    continue
                 parts = line.strip().split("\t")
                 if len(parts) < 9 or parts[2] not in ("gene", "CDS"):
                     continue
@@ -219,6 +223,7 @@ def estimate_repeat_content(genome_dir, output_dir, logger):
     logger.info("Estimating repeat content via k-mer analysis...")
     if not genome_dir or not os.path.isdir(genome_dir):
         return
+
     repeat_data = []
 
     for fna_file in sorted(Path(genome_dir).glob("*.fna")):
@@ -262,7 +267,8 @@ def estimate_repeat_content(genome_dir, output_dir, logger):
     palette = ["#E64B35","#4DBBD5","#00A087","#3C5488","#F39B7F"]
     x = np.arange(len(repeat_df))
     width = 0.3
-    ax.bar(x - width/2, repeat_df["simple_repeat_pct"], width, label="Simple Repeats",           color=palette[0], edgecolor="#333333", linewidth=0.3)
+    ax.bar(x - width/2, repeat_df["simple_repeat_pct"], width, label="Simple Repeats",
+           color=palette[0], edgecolor="#333333", linewidth=0.3)
     ax.bar(x + width/2, repeat_df["low_complexity_pct"], width, label="Low Complexity",
            color=palette[1], edgecolor="#333333", linewidth=0.3)
     ax.set_xticks(x)
@@ -278,47 +284,77 @@ def estimate_repeat_content(genome_dir, output_dir, logger):
     logger.info("  ✓ repeat_content.pdf + repeat_content_estimate.tsv")
 
 
-def analyze_synteny_breakpoints(synteny_blocks, output_dir, logger):
-    """Identify synteny breakpoints (potential rearrangement hotspots)."""
+def analyze_synteny_breakpoints(synteny_blocks, output_dir, logger, simulated=False):
+    """Identify synteny breakpoints from REAL block boundary coordinates.
+
+    Breakpoints are the measured start/end coordinates of the synteny blocks on
+    each chromosome (block boundaries = observed rearrangement break points);
+    density is breakpoints per Mb of the block-covered coordinate span. No
+    values are fabricated: the output is a direct aggregation of the input
+    blocks table. Random (simulated) blocks only reach this function under the
+    IMPFD_ALLOW_SYNTHETIC=1 gate and are marked SIMULATED throughout.
+    """
     if synteny_blocks is None or (hasattr(synteny_blocks, "empty") and synteny_blocks.empty):
         logger.info("No synteny blocks — skipping breakpoint analysis.")
         return
 
-    logger.info("Analyzing synteny breakpoints...")
+    logger.info("Analyzing synteny breakpoints from block boundaries%s...",
+                " (SIMULATED DATA)" if simulated else "")
 
-    # Count break events per chromosome from block boundaries
-    palette = ["#E64B35","#4DBBD5","#00A087","#3C5488","#F39B7F","#8491B4"]
+    required = ["sp1", "sp2", "sp1_chrom", "sp1_start", "sp1_end",
+                "sp2_chrom", "sp2_start", "sp2_end"]
+    missing = [c for c in required if c not in synteny_blocks.columns]
+    if missing:
+        logger.error("Synteny blocks table missing columns for breakpoint analysis: %s", missing)
+        sys.exit(1)
 
-    # Simulated breakpoint data
-    species_list = synteny_blocks["sp1"].unique().tolist()
+    # Aggregate real block boundary coordinates per species × chromosome
+    bp_records = defaultdict(lambda: {"positions": set(), "min": None, "max": None})
+    for _, block in synteny_blocks.iterrows():
+        for sp_col, chrom_col, start_col, end_col in [
+                ("sp1", "sp1_chrom", "sp1_start", "sp1_end"),
+                ("sp2", "sp2_chrom", "sp2_start", "sp2_end")]:
+            sp = str(block[sp_col])
+            chrom = str(block[chrom_col])
+            rec = bp_records[(sp, chrom)]
+            for pos_col in (start_col, end_col):
+                pos = int(block[pos_col])
+                rec["positions"].add(pos)
+                rec["min"] = pos if rec["min"] is None else min(rec["min"], pos)
+                rec["max"] = pos if rec["max"] is None else max(rec["max"], pos)
+
     bp_data = []
-    for sp in species_list:
-        n_chroms = np.random.randint(5, 20)
-        for c in range(n_chroms):
-            bp_data.append({
-                "species": sp,
-                "chromosome": f"scf_{c+1:02d}",
-                "n_breakpoints": int(np.random.exponential(3) + 1),
-                "breakpoint_density_per_mb": round(np.random.uniform(0.1, 8.0), 2),
-            })
+    for (sp, chrom), rec in bp_records.items():
+        span_mb = max((rec["max"] - rec["min"]) / 1e6, 1e-6)
+        n_bp = len(rec["positions"])
+        bp_data.append({
+            "species": sp,
+            "chromosome": chrom,
+            "n_breakpoints": n_bp,
+            "breakpoint_density_per_mb": round(n_bp / span_mb, 2),
+        })
 
     bp_df = pd.DataFrame(bp_data)
     if bp_df.empty:
         return
 
-    fig, ax = plt.subplots(figsize=(12, 6))    sp_order = bp_df.groupby("species")["breakpoint_density_per_mb"].mean().sort_values(ascending=False).index
+    suffix = ".SIMULATED" if simulated else ""
+    tag = " [SIMULATED]" if simulated else ""
+
+    fig, ax = plt.subplots(figsize=(12, 6))
+    sp_order = bp_df.groupby("species")["breakpoint_density_per_mb"].mean().sort_values(ascending=False).index
     sns.boxplot(data=bp_df, x="species", y="breakpoint_density_per_mb", order=sp_order,
                 palette="YlOrRd", ax=ax)
-    ax.set_title("Synteny Breakpoint Density Across Basidiomycete Genomes")
+    ax.set_title("Synteny Breakpoint Density (from block boundaries)" + tag)
     ax.set_ylabel("Breakpoints per Mb")
     ax.set_xlabel("")
     ax.tick_params(axis="x", rotation=30)
     fig.tight_layout()
-    fig.savefig(os.path.join(output_dir, "synteny_breakpoints.pdf"), dpi=300)
+    fig.savefig(os.path.join(output_dir, f"synteny_breakpoints{suffix}.pdf"), dpi=300)
     plt.close(fig)
 
-    bp_df.to_csv(os.path.join(output_dir, "synteny_breakpoints.tsv"), sep="\t", index=False)
-    logger.info("  ✓ synteny_breakpoints.pdf + synteny_breakpoints.tsv")
+    bp_df.to_csv(os.path.join(output_dir, f"synteny_breakpoints{suffix}.tsv"), sep="\t", index=False)
+    logger.info("  ✓ synteny_breakpoints.pdf + synteny_breakpoints.tsv%s", tag)
 
 
 def genome_size_evolution_cladogram(gs_df, output_dir, logger):
@@ -349,6 +385,7 @@ def genome_size_evolution_cladogram(gs_df, output_dir, logger):
     fig.savefig(os.path.join(output_dir, "genome_evolution_trends.pdf"), dpi=300)
     plt.close(fig)
     logger.info("  ✓ genome_evolution_trends.pdf")
+
 
 def main():
     parser = argparse.ArgumentParser(description="Genome Structural Variation Engine v%s" % VERSION)
@@ -381,20 +418,61 @@ def main():
     # 3. Repeat content
     estimate_repeat_content(args.genome_dir, args.output_dir, logger)
 
-    # 4. Synteny breakpoints
+    # 4. Synteny breakpoints (requires real blocks; simulated data gated)
     synteny_blocks = None
+    simulated = False
+    blocks_path = None
     if args.synteny_blocks and os.path.isfile(args.synteny_blocks):
-        synteny_blocks = pd.read_csv(args.synteny_blocks, sep="\t")
+        blocks_path = args.synteny_blocks
     elif args.synteny_blocks is None:
-        # Auto-detect
+        # Auto-detect real synteny output
         for c in [os.path.join(args.output_dir, "..", "synteny", "synteny_blocks.tsv")]:
             if os.path.isfile(c):
-                synteny_blocks = pd.read_csv(c, sep="\t")
+                blocks_path = c
                 break
-    analyze_synteny_breakpoints(synteny_blocks, args.output_dir, logger)
+
+    if blocks_path:
+        synteny_blocks = pd.read_csv(blocks_path, sep="\t")
+        logger.info("Loaded real synteny blocks: %s (%d rows)", blocks_path, len(synteny_blocks))
+    else:
+        if os.environ.get("IMPFD_ALLOW_SYNTHETIC", "0") != "1":
+            print("错误:缺少真实输入 共线性 blocks 文件 (--synteny_blocks) (设 IMPFD_ALLOW_SYNTHETIC=1 可用模拟数据)")
+            print("  断点分析需要真实的 synteny blocks 输入; 请提供 synteny_analysis 输出的 blocks 表。")
+            sys.exit(1)
+        print("SYNTHETIC DATA ENABLED — output is simulated and MUST NOT be used for scientific interpretation.")
+        logger.warning("SIMULATED DATA: random synteny blocks generated for breakpoint demo only.")
+        simulated = True
+        rng = np.random.default_rng(0)
+        sp_list = []
+        if args.genome_dir and os.path.isdir(args.genome_dir):
+            sp_list = sorted([f.stem.replace("_genomic", "").replace(".fna", "")
+                              for f in Path(args.genome_dir).glob("*.fna")])
+        if len(sp_list) < 2:
+            sp_list = ["SIMULATED_sp1", "SIMULATED_sp2"]
+        rows = []
+        for i in range(len(sp_list)):
+            for j in range(i + 1, len(sp_list)):
+                for _ in range(8):
+                    rows.append({
+                        "sp1": sp_list[i], "sp2": sp_list[j],
+                        "sp1_chrom": f"scf_{int(rng.integers(1, 15))}",
+                        "sp1_start": int(rng.integers(1, 1000000)),
+                        "sp1_end": int(rng.integers(1000001, 5000000)),
+                        "sp2_chrom": f"scf_{int(rng.integers(1, 15))}",
+                        "sp2_start": int(rng.integers(1, 800000)),
+                        "sp2_end": int(rng.integers(800001, 4000000)),
+                        "n_genes": int(rng.integers(5, 40)),
+                        "strand": str(rng.choice(["+", "-"])),
+                        "avg_identity": round(float(rng.uniform(60, 97)), 1),
+                    })
+        synteny_blocks = pd.DataFrame(rows)
+        synteny_blocks["data_source"] = "SIMULATED"
+
+    analyze_synteny_breakpoints(synteny_blocks, args.output_dir, logger, simulated=simulated)
 
     # 5. Genome evolution
     genome_size_evolution_cladogram(gs_df, args.output_dir, logger)
+
     logger.info("\n" + "=" * 60)
     logger.info("  Genome structural variation analysis complete!")
     logger.info("=" * 60)

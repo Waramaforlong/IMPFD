@@ -4,6 +4,10 @@ Fast metabolite identification via indexed m/z lookup.
 Parses MSP databases, builds sorted m/z index, then binary-searches
 each feature against the database (O(n*log(m)) instead of O(n*m)).
 
+Identification levels: this script has NO MS2 spectral matching, so matches
+are reported at most as level 3 (putative, precursor m/z only). Level 2
+requires a real MS2 cosine match — use ms2_spectral_match.py for that.
+
 Usage:
   python3 fast_identify.py <feature_table.csv> <db_dir> <output.csv> [ion_mode] [ppm_tol]
 """
@@ -42,7 +46,8 @@ for dbf in msp_files:
                     pm_str = cur.get("PRECURSORMZ", cur.get("PRECURSOR_MZ",
                                    cur.get("MW", cur.get("PEPMASS", "0"))))
                     # PEPMASS format: "123.45 678.90" (m/z intensity)
-                    pm_str = pm_str.split()[0]                    try:
+                    pm_str = pm_str.split()[0]
+                    try:
                         pm = float(pm_str)
                         if pm > 0:
                             entries.append({
@@ -77,8 +82,9 @@ entries_filtered = [e for e in entries
 print(f"After ion-mode filter ({mode_kw}): {len(entries_filtered)} entries")
 
 if not entries_filtered:
-    print("WARNING: No DB entries match ion mode. Using all entries.")
-    entries_filtered = entries
+    print(f"错误:数据库中没有任何条目匹配离子模式 '{mode_kw}'; 不能回退混用正/负离子模式的条目。")
+    print("  请检查数据库 ion_mode 字段与 ion_mode 参数 ('positive'/'negative') 是否一致。")
+    sys.exit(1)
 
 # ── Build sorted m/z index ────────────────────────────────────────────────────
 entries_filtered.sort(key=lambda x: x["mz"])
@@ -86,7 +92,8 @@ db_mz = np.array([e["mz"] for e in entries_filtered])
 print(f"Building m/z index: {len(db_mz)} entries, range [{db_mz[0]:.4f} - {db_mz[-1]:.4f}]")
 
 # ── Load feature table ─────────────────────────────────────────────────────────
-ft = pd.read_csv(ft_path)print(f"Features to annotate: {len(ft)}")
+ft = pd.read_csv(ft_path)
+print(f"Features to annotate: {len(ft)}")
 print(f"Columns: {list(ft.columns[:5])}...")
 
 # ── Fungal metabolite classes ──────────────────────────────────────────────────
@@ -130,6 +137,7 @@ def classify(name):
     hits = [cls for cls, kws in FUNGAL_CLASSES.items()
             if any(kw in nl for kw in kws)]
     return hits if hits else ["Unclassified"]
+
 # ── Fast binary search annotation ─────────────────────────────────────────────
 print(f"Annotating features (ppm tolerance: {ppm_tol})...")
 
@@ -164,17 +172,17 @@ for i, (_, row) in enumerate(ft.iterrows()):
     source = best["source"] if best else ""
     cls = classify(name) if name else ["Unclassified"]
 
-    # Identification level
-    if best and inchikey:
-        level = 2  # InChIKey match
-    elif best and formula:
-        level = 3  # Formula match
-    elif best:
-        level = 3  # Name-only match via m/z
+    # Identification level (MSI-style):
+    #   level 2 requires a real MS2 spectral (cosine) library match. This script
+    #   only performs precursor m/z lookup, so any hit is at most level 3
+    #   (putative annotation from accurate mass + database metadata).
+    if best:
+        level = 3  # putative: precursor m/z match only, no MS2 verification
     else:
-        level = 4  # Unknown
+        level = 4  # unknown / no match
 
-    annotations.append({        "feature_id": row["feature_id"],
+    annotations.append({
+        "feature_id": row["feature_id"],
         "mz": feat_mz,
         "rt": row.get("rt", 0),
         "matched_name": name,
@@ -192,12 +200,12 @@ ann_df = pd.DataFrame(annotations)
 # ── Write outputs ─────────────────────────────────────────────────────────────
 ann_df.to_csv(out_path, index=False)
 
-n_level2 = (ann_df["identification_level"] <= 2).sum()
 n_level3 = (ann_df["identification_level"] <= 3).sum()
 print(f"\nAnnotation complete!")
-print(f"  Level ≤2 (InChIKey): {n_level2}/{len(ann_df)} ({100*n_level2/len(ann_df):.1f}%)")
-print(f"  Level ≤3 (formula/name): {n_level3}/{len(ann_df)} ({100*n_level3/len(ann_df):.1f}%)")
+print(f"  Level 3 (precursor m/z match only, putative — no MS2 verification): "
+      f"{n_level3}/{len(ann_df)} ({100*n_level3/len(ann_df):.1f}%)")
 print(f"  Unknown (level 4): {len(ann_df) - n_level3}")
+print("  NOTE: level 2 requires a real MS2 spectral cosine match; run ms2_spectral_match.py for that.")
 print(f"  Output: {out_path}")
 
 # Show top classes

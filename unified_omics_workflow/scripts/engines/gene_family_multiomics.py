@@ -7,7 +7,7 @@ Gene-Family-Centric Multi-Omics Developmental Analysis
   1. 基因家族精细聚类 (OrthoFinder/DIAMOND → 细粒度家族)
   2. 转录组: 家族表达谱 + 差异分析 + 富集分析 + ML特征选择
   3. 代谢组: 家族-代谢物关联 + 差异分析 + 富集分析 + ML
-  4. 深度学习整合: VAE联合潜空间 → 家族模块发现 → 通路映射
+  4. 多组学整合: VAE 样本潜空间 + k-means 家族模块发现 → 通路映射
   5. 完整生物学故事输出
 """
 import os, sys, json, time, pickle, argparse, warnings
@@ -40,9 +40,25 @@ try:
     HAS_TORCH = True
 except: HAS_TORCH = False
 
+def benjamini_hochberg(pvals):
+    """Benjamini-Hochberg FDR adjustment; returns q-values (same order)."""
+    p = np.asarray(pvals, dtype=float)
+    n = len(p)
+    if n == 0:
+        return p
+    order = np.argsort(p)
+    ranked = p[order]
+    q = ranked * n / (np.arange(n) + 1.0)
+    q = np.minimum.accumulate(q[::-1])[::-1]
+    q = np.clip(q, 0.0, 1.0)
+    out = np.empty(n)
+    out[order] = q
+    return out
+
 # ═══════════════════════════════════════════════════════════════════════
 # 1. GENE FAMILY CLUSTERING
-# ═══════════════════════════════════════════════════════════════════════def cluster_gene_families(protein_fasta, eggnog_annot=None, identity=0.4, min_size=3):
+# ═══════════════════════════════════════════════════════════════════════
+def cluster_gene_families(protein_fasta, eggnog_annot=None, identity=0.4, min_size=3):
     """
     分层基因家族聚类 — 大类(超家族) → 小类(亚家族)
 
@@ -86,7 +102,8 @@ except: HAS_TORCH = False
             phys = np.array([np.log(max(pa.molecular_weight(),1))/15, pa.gravy(),
                            pa.isoelectric_point()/14, pa.instability_index()/100])
         except: phys = np.zeros(4)
-        X.append(np.concatenate([af, dp, phys]))        valid_ids.append(sid)
+        X.append(np.concatenate([af, dp, phys]))
+        valid_ids.append(sid)
 
     X = np.array(X, dtype=np.float32)
     n_total = len(valid_ids)
@@ -130,7 +147,8 @@ except: HAS_TORCH = False
         with open(eggnog_annot) as f:
             for line in f:
                 if line.startswith('#'): continue
-                parts = line.strip().split('\t')                if len(parts) >= 2:
+                parts = line.strip().split('\t')
+                if len(parts) >= 2:
                     gid = parts[0].split('.')[0]
                     # 找 KO/GO 等注释
                     for part in parts:
@@ -175,6 +193,7 @@ except: HAS_TORCH = False
         n_sub = max(2, min(20, len(sf_indices) // 5))
         kmeans_l2 = KMeans(n_clusters=n_sub, random_state=42, n_init=3)
         l2_labels = kmeans_l2.fit_predict(X_sf)
+
         for j in range(n_sub):
             sub_mask = l2_labels == j
             sub_genes = [sf['genes'][k] for k in range(len(sf['genes'])) if sub_mask[k]]
@@ -218,7 +237,8 @@ except: HAS_TORCH = False
         'superfamily_sizes': {sf_id: sf['size'] for sf_id, sf in superfamilies.items()},
     }
 
-    # 构建扁平家族表 (所有层级)    flat_families = {}
+    # 构建扁平家族表 (所有层级)
+    flat_families = {}
     for sf_id, sf in superfamilies.items():
         for sub_id, sub in sf['subfamilies'].items():
             if sub['size'] >= min_size:
@@ -262,36 +282,40 @@ def analyze_family_expression(gene_expr, families, metadata, output_dir):
     fam_expr_df.to_csv(f"{output_dir}/family_expression.csv")
     print(f"  家族表达矩阵: {fam_expr_df.shape}")
 
-    # ── 差异家族分析 ──    # 比较相邻发育阶段
+    # ── 差异家族分析 ──
+    # 比较相邻发育阶段
     de_results = []
     for i in range(len(stages)-1):
         s1, s2 = stages[i], stages[i+1]
         cols1 = metadata[metadata['TimePoint']==s1]['SampleID'].tolist()
         cols2 = metadata[metadata['TimePoint']==s2]['SampleID'].tolist()
 
+        # Test ALL families first — the Bonferroni correction below uses the
+        # complete family set, not a pre-filtered subset.
         de_fams = []
         for fam_id in fam_expr_df.index:
             v1 = fam_expr_df.loc[fam_id, cols1].mean()
             v2 = fam_expr_df.loc[fam_id, cols2].mean()
             if v1 + v2 > 0:
                 log2fc = np.log2((v2+0.01)/(v1+0.01))
-                if abs(log2fc) > 0.5:
-                    # Welch t-test
-                    t_stat, p_val = stats.ttest_ind(
-                        fam_expr_df.loc[fam_id, cols1].values,
-                        fam_expr_df.loc[fam_id, cols2].values
-                    )
-                    de_fams.append((fam_id, log2fc, p_val, len(families[fam_id])))
+                # Welch t-test
+                t_stat, p_val = stats.ttest_ind(
+                    fam_expr_df.loc[fam_id, cols1].values,
+                    fam_expr_df.loc[fam_id, cols2].values
+                )
+                de_fams.append((fam_id, log2fc, p_val, len(families[fam_id])))
 
         de_fams_df = pd.DataFrame(de_fams, columns=['family','log2FC','pvalue','n_genes'])
-        de_fams_df['padj'] = de_fams_df['pvalue'].apply(lambda x: min(x * len(de_fams_df), 1.0))
-        de_fams_df['significant'] = de_fams_df['padj'] < 0.05
+        # Bonferroni correction over the full set of tested families
+        n_tested = len(de_fams_df) if len(de_fams_df) else 1
+        de_fams_df['padj'] = (de_fams_df['pvalue'] * n_tested).clip(upper=1.0)
+        de_fams_df['significant'] = (de_fams_df['padj'] < 0.05) & (de_fams_df['log2FC'].abs() > 0.5)
         de_fams_df = de_fams_df.sort_values('padj')
         de_results.append(de_fams_df)
 
         n_sig = de_fams_df['significant'].sum()
         n_up = (de_fams_df[de_fams_df['significant']]['log2FC'] > 0).sum()
-        print(f"  Stage{s1}_vs_Stage{s2}: {n_sig} 显著差异家族 (↑{n_up} ↓{n_sig-n_up})")
+        print(f"  Stage{s1}_vs_Stage{s2}: {n_sig} 显著差异家族 (Bonferroni padj<0.05, |log2FC|>0.5; ↑{n_up} ↓{n_sig-n_up})")
 
     # 保存所有 DE 结果
     all_de = pd.concat([
@@ -306,7 +330,8 @@ def analyze_family_expression(gene_expr, families, metadata, output_dir):
     if len(np.unique(y)) >= 2 and X.shape[0] >= 20:
         rf = RandomForestClassifier(n_estimators=300, max_depth=10, random_state=42, n_jobs=-1)
         rf.fit(X, y)
-        importances = rf.feature_importances_        top_families = fam_expr_df.index[np.argsort(importances)[::-1][:30]]
+        importances = rf.feature_importances_
+        top_families = fam_expr_df.index[np.argsort(importances)[::-1][:30]]
 
         # 保存ML结果
         ml_df = pd.DataFrame({
@@ -345,12 +370,13 @@ def analyze_metabolome_association(meta_abund, gene_expr, families,
     common_cols = [c for c in fam_expr_df.columns if c in meta_abund.columns]
 
     corr_matrix = np.zeros((len(top_fams), len(meta_abund.index)))
-    pval_matrix = np.zeros((len(top_fams), len(meta_abund.index)))
+    pval_matrix = np.full((len(top_fams), len(meta_abund.index)), np.nan)
 
     for i, fam in enumerate(top_fams):
         fam_vals = fam_expr_df.loc[fam, common_cols].values
         for j, metab in enumerate(meta_abund.index):
-            metab_vals = meta_abund.loc[metab, common_cols].values            if np.std(fam_vals) > 0 and np.std(metab_vals) > 0:
+            metab_vals = meta_abund.loc[metab, common_cols].values
+            if np.std(fam_vals) > 0 and np.std(metab_vals) > 0:
                 r, p = stats.pearsonr(fam_vals, metab_vals)
                 corr_matrix[i, j] = r
                 pval_matrix[i, j] = p
@@ -358,17 +384,25 @@ def analyze_metabolome_association(meta_abund, gene_expr, families,
     corr_df = pd.DataFrame(corr_matrix, index=top_fams, columns=meta_abund.index)
     corr_df.to_csv(f"{output_dir}/family_metabolite_correlation.csv")
 
-    # 显著关联
+    # 显著关联 — with Benjamini-Hochberg FDR over ALL tested family×metabolite pairs
+    n_tested = int(np.isfinite(pval_matrix).sum())
+    qval_matrix = np.full(pval_matrix.shape, np.nan)
+    if n_tested > 0:
+        qval_matrix[np.isfinite(pval_matrix)] = benjamini_hochberg(pval_matrix[np.isfinite(pval_matrix)])
+
     sig_pairs = []
     for i, fam in enumerate(top_fams):
         for j, metab in enumerate(meta_abund.index):
-            if abs(corr_matrix[i,j]) > 0.75:
-                sig_pairs.append((fam, metab, corr_matrix[i,j], pval_matrix[i,j]))
+            if (abs(corr_matrix[i,j]) > 0.75 and np.isfinite(qval_matrix[i,j])
+                    and qval_matrix[i,j] < 0.05):
+                sig_pairs.append((fam, metab, corr_matrix[i,j], pval_matrix[i,j], qval_matrix[i,j]))
 
-    sig_df = pd.DataFrame(sig_pairs, columns=['family','metabolite','correlation','pvalue'])
-    sig_df = sig_df.sort_values('pvalue')
+    sig_df = pd.DataFrame(sig_pairs,
+                          columns=['family','metabolite','correlation','pvalue','qvalue_BH'])
+    sig_df = sig_df.sort_values('qvalue_BH')
     sig_df.to_csv(f"{output_dir}/family_metabolite_sig_pairs.csv", index=False)
-    print(f"  显著家族-代谢物关联: {len(sig_pairs)} 对 (|r|>0.75)")
+    print(f"  显著家族-代谢物关联: {len(sig_pairs)} 对 "
+          f"(|r|>0.75 且 BH-FDR q<0.05; 共检验 {n_tested} 对)")
 
     # ── 代谢物差异分析 ──
     meta_de = []
@@ -386,15 +420,22 @@ def analyze_metabolome_association(meta_abund, gene_expr, families,
                     meta_abund.loc[metab, cols1].values,
                     meta_abund.loc[metab, cols2].values
                 )
-                if abs(np.log2(fc)) > 0.5:
-                    meta_de.append((metab, np.log2(fc), p_v, f'Stage_{s1}_vs_Stage_{s2}'))
+                meta_de.append((metab, np.log2(fc), p_v, f'Stage_{s1}_vs_Stage_{s2}'))
 
     meta_de_df = pd.DataFrame(meta_de, columns=['metabolite','log2FC','pvalue','comparison'])
-    meta_de_df['padj'] = meta_de_df.groupby('comparison')['pvalue'].transform(
-        lambda x: x * len(x))
+    # Bonferroni correction per comparison over ALL metabolites tested
+    if len(meta_de_df):
+        meta_de_df['n_tested'] = meta_de_df.groupby('comparison')['pvalue'].transform('size')
+        meta_de_df['padj'] = (meta_de_df['pvalue'] * meta_de_df['n_tested']).clip(upper=1.0)
+        meta_de_df['significant'] = (meta_de_df['padj'] < 0.05) & (meta_de_df['log2FC'].abs() > 0.5)
+    else:
+        meta_de_df['n_tested'] = []
+        meta_de_df['padj'] = []
+        meta_de_df['significant'] = []
     meta_de_df.to_csv(f"{output_dir}/metabolite_DE.csv", index=False)
 
-    n_sig = (meta_de_df['padj'] < 0.05).sum()    print(f"  差异代谢物: {n_sig} (FDR<0.05)")
+    n_sig = int(meta_de_df['significant'].sum()) if len(meta_de_df) else 0
+    print(f"  差异代谢物: {n_sig} (Bonferroni padj<0.05, |log2FC|>0.5)")
 
     # ── ML: 代谢物重要性 ──
     y = metadata['TimePoint'].values
@@ -415,7 +456,7 @@ def analyze_metabolome_association(meta_abund, gene_expr, families,
     return corr_df, sig_df
 
 # ═══════════════════════════════════════════════════════════════════════
-# 4. DEEP LEARNING: VAE Integration + Module Discovery
+# 4. MULTI-OMICS INTEGRATION: VAE latent space + k-means family modules
 # ═══════════════════════════════════════════════════════════════════════
 class MultiOmicsVAE(nn.Module):
     """基因家族+代谢物联合VAE"""
@@ -439,6 +480,7 @@ class MultiOmicsVAE(nn.Module):
             nn.Linear(latent_dim, 32), nn.ReLU(), nn.Linear(32, 64), nn.ReLU(),
             nn.Linear(64, metab_dim),
         )
+
     def encode(self, g, m):
         h = torch.cat([self.gene_enc(g), self.metab_enc(m)], dim=1)
         return self.fc_mu(h), self.fc_logvar(h)
@@ -453,9 +495,9 @@ class MultiOmicsVAE(nn.Module):
         kl = -0.5 * torch.sum(1 + lv - mu.pow(2) - lv.exp()) / g.size(0)
         return recon + beta * kl
 
-def deep_learning_integration(fam_expr_df, meta_abund, metadata, output_dir):
-    """深度学习整合分析"""
-    print(f"\n[4] 深度学习多组学整合")
+def multiomics_integration(fam_expr_df, meta_abund, metadata, output_dir):
+    """多组学整合分析: VAE 提取样本级潜空间 + k-means 在家族表达谱上发现模块"""
+    print(f"\n[4] 多组学整合 (VAE latent space + k-means family modules)")
     os.makedirs(output_dir, exist_ok=True)
 
     if not HAS_TORCH:
@@ -482,7 +524,8 @@ def deep_learning_integration(fam_expr_df, meta_abund, metadata, output_dir):
         g_r, m_r, mu, lv, z = vae(G, M)
         loss = vae.loss(G, M, g_r, m_r, mu, lv)
         loss.backward(); opt.step()
-        if loss.item() < best_loss:            best_loss = loss.item()
+        if loss.item() < best_loss:
+            best_loss = loss.item()
             torch.save(vae.state_dict(), f"{output_dir}/vae_model.pt")
 
     # Extract latent Z
@@ -493,11 +536,12 @@ def deep_learning_integration(fam_expr_df, meta_abund, metadata, output_dir):
     np.save(f"{output_dir}/latent_Z.npy", Z_np)
     print(f"  VAE 潜空间: {Z_np.shape}")
 
-    # ── Clustering families in latent space ──
-    # Use per-family representations from gene decoder weight patterns
+    # ── Family module discovery: k-means on measured family expression profiles ──
+    # NOTE: modules are derived by k-means on the family expression matrix, not
+    # from the VAE latent space; the latent Z is used only for the sample-level
+    # embedding visualization above.
     n_modules = 8
     kmeans = KMeans(n_clusters=n_modules, random_state=42, n_init=5)
-    # Cluster families using VAE gene encoding weights
     fam_emb = fam_expr_df.values  # [families, samples]
     module_labels = kmeans.fit_predict(fam_emb)
 
@@ -527,6 +571,7 @@ def deep_learning_integration(fam_expr_df, meta_abund, metadata, output_dir):
 
     # Module expression patterns
     plot_module_patterns(fam_expr_df, modules, common_cols, f"{output_dir}/module_patterns.png")
+
     # Module-metabolite network
     plot_module_metab_network(modules, module_metab_map, f"{output_dir}/module_metab_network.png")
 
@@ -570,7 +615,8 @@ def plot_correlation_heatmap(corr_df, save_path):
     fig, ax = plt.subplots(figsize=(10, 8), facecolor='white')
     sns.heatmap(data, ax=ax, cmap='RdBu_r', center=0, vmin=-1, vmax=1,
                xticklabels=[s[:20] for s in data.columns],
-               yticklabels=[s[:25] for s in data.index],               cbar_kws={'shrink':0.5, 'label':'Pearson r'})
+               yticklabels=[s[:25] for s in data.index],
+               cbar_kws={'shrink':0.5, 'label':'Pearson r'})
     ax.set_title('Family-Metabolite Correlation', fontsize=13, fontweight='bold', color='#2E7D32')
     plt.tight_layout(); plt.savefig(save_path, dpi=150, bbox_inches='tight'); plt.close()
 
@@ -614,7 +660,8 @@ def plot_module_metab_network(modules, module_metab_map, save_path):
     if G.number_of_nodes() == 0: return
 
     fig, ax = plt.subplots(figsize=(12, 10), facecolor='white')
-    pos = nx.spring_layout(G, k=2, seed=42)    mod_nodes = [n for n,d in G.nodes(data=True) if d.get('type')=='module']
+    pos = nx.spring_layout(G, k=2, seed=42)
+    mod_nodes = [n for n,d in G.nodes(data=True) if d.get('type')=='module']
     metab_nodes = [n for n,d in G.nodes(data=True) if d.get('type')=='metabolite']
     nx.draw_networkx_nodes(G, pos, nodelist=mod_nodes, node_color='#E64B35', node_size=400, ax=ax)
     nx.draw_networkx_nodes(G, pos, nodelist=metab_nodes, node_color='#4DBBD5', node_size=150, ax=ax)
@@ -653,21 +700,23 @@ def generate_biological_story(results, output_dir):
 
         f.write("![Correlation Heatmap](correlation_heatmap.png)\n\n")
 
-        f.write("## 4. 深度学习整合\n\n")
-        if results.get('dl_results'):
-            f.write("VAE联合潜空间成功捕获了发育轨迹，")
-            f.write("将基因家族和代谢物映射到统一表征空间。\n\n")
-            f.write(f"识别到 **{len(results['dl_results']['modules'])}** 个多组学模块，")
-            f.write("每个模块代表一组协同调控的基因家族及其关联代谢物。\n\n")            f.write("![Latent UMAP](latent_umap.png)\n\n")
+        f.write("## 4. 多组学整合 (VAE 潜空间 + k-means 模块发现)\n\n")
+        if results.get('integration_results'):
+            ir = results['integration_results']
+            f.write(f"VAE 提取了样本级潜空间 (维度 {ir['latent_Z'].shape[1]}, n={ir['latent_Z'].shape[0]} 样本)。\n\n")
+            f.write(f"基因家族模块由 **k-means** 在实测家族表达谱上聚类得到: 识别到 "
+                    f"**{len(ir['modules'])}** 个模块 (共 {results.get('n_families', 'N/A')} 个家族)。\n\n")
+            f.write("每个模块代表一组表达谱相似的基因家族及其在相关分析中关联的代谢物。\n\n")
+            f.write("![Latent UMAP](latent_umap.png)\n\n")
             f.write("![Module Patterns](module_patterns.png)\n\n")
             f.write("![Module-Metabolite Network](module_metab_network.png)\n\n")
 
-        f.write("## 5. 核心假说\n\n")
-        f.write("基于以上多组学整合分析，提出以下发育调控假说：\n\n")
-        f.write("1. **初级代谢模块**在早期发育阶段高表达，提供生长所需能量和底物\n")
-        f.write("2. **信号转导模块**在发育转折期激活，启动分化程序\n")
-        f.write("3. **次生代谢模块**在后期高表达，催化聚酮/萜类等次生产物合成\n")
-        f.write("4. 代谢物与基因家族的**时序因果偶联**表明存在前馈调控环路\n")
+        f.write("## 5. 待检验假说 (hypotheses to be tested)\n\n")
+        f.write("以下为基于表达模式与相关性的待检验假说 (correlation-based; 非因果结论, 需实验验证):\n\n")
+        f.write("1. 初级代谢模块可能在早期发育阶段高表达 — hypothesis to be tested\n")
+        f.write("2. 信号转导模块可能在发育转折期激活 — hypothesis to be tested\n")
+        f.write("3. 次生代谢模块可能在后期高表达 — hypothesis to be tested\n")
+        f.write("4. 代谢物与基因家族表达存在**时序相关** (correlation only; 不构成因果偶联证据), 提示可能存在调控关联 — hypothesis to be tested\n")
 
         f.write("\n---\n*Generated by Gene-Family-Centric Multi-Omics Pipeline v1.0*\n")
 
@@ -702,7 +751,8 @@ def run_gene_family_pipeline(protein_fasta, rna_seq_dir=None, metabolome_raw_dir
     ENGINE_DIR = os.path.join(WF_ROOT, 'scripts', 'engines')
 
     print("="*60)
-    print("  基因家族驱动的多组学发育分析 Pipeline v2.0")    print("="*60)
+    print("  基因家族驱动的多组学发育分析 Pipeline v2.0")
+    print("="*60)
 
     # ═══ Step 0: Raw data processing (if needed) ═══
     if rna_seq_dir:
@@ -746,7 +796,8 @@ def run_gene_family_pipeline(protein_fasta, rna_seq_dir=None, metabolome_raw_dir
                     if os.path.exists(candidate):
                         meta_abund_csv = candidate
                         print(f"  ✅ 代谢矩阵: {candidate}")
-                        break        else:
+                        break
+        else:
             print(f"  ⚠ 未找到代谢组引擎 {metab_engine}")
 
     # Load data (from raw output or provided CSVs)
@@ -764,18 +815,28 @@ def run_gene_family_pipeline(protein_fasta, rna_seq_dir=None, metabolome_raw_dir
 
     if metadata_csv and os.path.exists(metadata_csv):
         metadata = pd.read_csv(metadata_csv)
+        missing_cols = [c for c in ('SampleID', 'TimePoint') if c not in metadata.columns]
+        if missing_cols:
+            print(f"错误:缺少真实输入 样本元数据列 {missing_cols} (文件: {metadata_csv})")
+            sys.exit(1)
         print(f"  样本元数据: {len(metadata)} samples")
     else:
-        # Auto-generate from column names
+        # Fabricating TimePoint groups from column order is not a real grouping
+        # and must not be silently produced.
+        if os.environ.get("IMPFD_ALLOW_SYNTHETIC", "0") != "1":
+            print("错误:缺少真实输入 样本元数据 metadata_csv (需含 SampleID/TimePoint 列) "
+                  "(设 IMPFD_ALLOW_SYNTHETIC=1 可用模拟数据)")
+            sys.exit(1)
+        print("SYNTHETIC DATA ENABLED — output is simulated and MUST NOT be used for scientific interpretation.")
         cols = list(gene_expr.columns)
         metadata = pd.DataFrame({
             'SampleID': cols,
-            'TimePoint': [i // 5 for i in range(len(cols))],
+            'TimePoint': [f'SIMULATED_{i // 5}' for i in range(len(cols))],
             'Replicate': [i % 5 + 1 for i in range(len(cols))]
         })
-        metadata_csv = os.path.join(output_dir, 'metadata_auto.csv')
+        metadata_csv = os.path.join(output_dir, 'metadata_auto.SIMULATED.csv')
         metadata.to_csv(metadata_csv, index=False)
-        print(f"  自动生成元数据: {len(metadata)} samples")
+        print(f"  [SIMULATED] 自动生成元数据: {len(metadata)} samples (仅用于流程演示, 不可用于科学解释)")
 
     # 1. Gene family clustering
     eggnog_annot = os.path.join(os.path.dirname(gene_expr_csv or ''),
@@ -790,7 +851,8 @@ def run_gene_family_pipeline(protein_fasta, rna_seq_dir=None, metabolome_raw_dir
 
     # 2. Transcriptome analysis
     fam_expr, all_de, top_fams = analyze_family_expression(
-        gene_expr, flat_families, metadata, f"{output_dir}/transcriptome")    results['family_expr'] = fam_expr
+        gene_expr, flat_families, metadata, f"{output_dir}/transcriptome")
+    results['family_expr'] = fam_expr
     results['de_families'] = all_de
 
     # 3. Metabolome analysis
@@ -798,10 +860,10 @@ def run_gene_family_pipeline(protein_fasta, rna_seq_dir=None, metabolome_raw_dir
         meta_abund, gene_expr, flat_families, fam_expr, metadata, f"{output_dir}/metabolome")
     results['correlations'] = corr_df
 
-    # 4. DL integration
-    dl_results = deep_learning_integration(
+    # 4. Multi-omics integration (VAE latent space + k-means modules)
+    integration_results = multiomics_integration(
         fam_expr, meta_abund, metadata, f"{output_dir}/dl_integration")
-    results['dl_results'] = dl_results
+    results['integration_results'] = integration_results
 
     # 5. Biological story
     results['n_families'] = n_fams
@@ -834,7 +896,8 @@ if __name__ == '__main__':
     run_gene_family_pipeline(
         protein_fasta=args.proteins,
         rna_seq_dir=args.rna_seq_dir,
-        metabolome_raw_dir=args.metab_raw_dir,        gene_expr_csv=args.gene_expr,
+        metabolome_raw_dir=args.metab_raw_dir,
+        gene_expr_csv=args.gene_expr,
         meta_abund_csv=args.meta_abund,
         metadata_csv=args.metadata,
         output_dir=args.output,

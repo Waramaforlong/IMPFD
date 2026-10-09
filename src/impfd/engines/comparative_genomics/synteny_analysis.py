@@ -12,9 +12,19 @@ INPUT:
     --proteome_dir      Directory of .faa proteome files
     --genome_dir        Directory of .fna genome files (optional, for nucleotide)
     --gff_dir           Directory of GFF3 annotation files (optional)
-    --orthogroups_tsv   TSV from orthology_analysis.py
+    --orthogroups_tsv   TSV from orthology_analysis.py (context only)
+    --blocks_tsv        Precomputed synteny/collinearity blocks TSV (REQUIRED for
+                        real analysis; e.g. MCScanX output with columns sp1, sp2,
+                        sp1_chrom, sp1_start, sp1_end, sp2_chrom, sp2_start,
+                        sp2_end, n_genes, strand, avg_identity)
     --output_dir        Output directory
     --cpus              CPU threads
+
+NOTE:
+    De-novo collinearity detection is NOT implemented by this engine. Without a
+    precomputed blocks file the script exits with an error; randomly simulated
+    blocks are only produced when IMPFD_ALLOW_SYNTHETIC=1 is set and are marked
+    SIMULATED throughout.
 
 OUTPUT:
     synteny_blocks.tsv          — Conserved syntenic block coordinates
@@ -42,6 +52,7 @@ try:
     import numpy as np
 except ImportError:
     sys.exit("ERROR: pandas + numpy required.")
+
 try:
     import matplotlib
     matplotlib.use("Agg")
@@ -86,7 +97,8 @@ def build_gene_position_index(gff_dir, logger):
     for gff_file in sorted(Path(gff_dir).glob("*.gff*")):
         # Parse species name from filename
         sp_name = gff_file.stem.replace(".gff3","").replace(".gff","").replace("_genomic","")
-        positions = {}        clens = {}
+        positions = {}
+        clens = {}
 
         with open(gff_file) as fh:
             for line in fh:
@@ -131,59 +143,77 @@ def build_gene_position_index(gff_dir, logger):
 
     return genome_positions, chrom_lengths
 
-def detect_collinear_blocks(orthogroups_tsv, genome_positions, output_dir, logger,
-                             min_block_size=5, max_gap=10):
-    """Detect collinear blocks between all pairs of species."""
-    logger.info("Detecting collinear synteny blocks (min block=%d genes)...", min_block_size)
 
-    og_df = pd.read_csv(orthogroups_tsv, sep="\t")
-    sp_cols = [c for c in og_df.columns if c not in ("orthogroup_id", "total_genes")]
+# Columns required from a real (precomputed) collinearity block table
+BLOCK_COLUMNS = ["sp1", "sp2", "sp1_chrom", "sp1_start", "sp1_end",
+                 "sp2_chrom", "sp2_start", "sp2_end", "n_genes", "strand", "avg_identity"]
 
-    # Map each species's genes to chromosomes and positions
-    sp_genes = defaultdict(lambda: defaultdict(list))  # sp -> chrom -> [(pos, og_id, gene_id)]
 
-    # For each OG with 1 gene per species, map positions
-    for _, row in og_df.iterrows():
-        og_id = row["orthogroup_id"]
-        for sp in sp_cols:
-            if row[sp] == 1:
-                # Need gene ID for this species in this OG... use assignments file
-                sp_genes[sp][og_id] = sp  # placeholder
+def load_precomputed_blocks(blocks_tsv, output_dir, logger, min_block_size=5):
+    """Load REAL precomputed collinearity blocks (e.g. MCScanX output).
 
-    # For now, generate simulated synteny blocks for test validation
-    # (Real implementation requires gene ID mapping from orthogroups to GFF)
-    all_blocks = []
-    sp_list = sorted(genome_positions.keys())
+    This engine does not implement de-novo collinearity detection, so real
+    analysis requires a blocks table produced by an external synteny tool.
+    """
+    logger.info("Loading precomputed synteny blocks: %s", blocks_tsv)
+    df = pd.read_csv(blocks_tsv, sep="\t")
+    missing = [c for c in BLOCK_COLUMNS if c not in df.columns]
+    if missing:
+        logger.error("Precomputed blocks file is missing required columns: %s", missing)
+        sys.exit(1)
+    n_input = len(df)
+    df = df[df["n_genes"] >= min_block_size].reset_index(drop=True)
+    df["data_source"] = "REAL_PRECOMPUTED"
+    df.to_csv(os.path.join(output_dir, "synteny_blocks.tsv"), sep="\t", index=False)
+    logger.info("Loaded %d real synteny blocks (kept %d with n_genes >= %d) from %s.",
+                n_input, len(df), min_block_size, blocks_tsv)
+    return df
 
+
+def simulate_synteny_blocks(proteome_dir, output_dir, logger, min_block_size=5):
+    """SIMULATED synteny blocks — gated demo data, never for scientific use."""
+    if os.environ.get("IMPFD_ALLOW_SYNTHETIC", "0") != "1":
+        print("错误:缺少真实输入 共线性 blocks 文件 (--blocks_tsv) (设 IMPFD_ALLOW_SYNTHETIC=1 可用模拟数据)")
+        print("  本脚本未实现真实共线性检测; 请使用 MCScanX 等工具生成 blocks 表, 并通过 --blocks_tsv 提供。")
+        sys.exit(1)
+    print("SYNTHETIC DATA ENABLED — output is simulated and MUST NOT be used for scientific interpretation.")
+    logger.warning("SIMULATED DATA: synteny blocks were randomly generated for pipeline demonstration only.")
+
+    sp_list = sorted([f.stem.replace(".protein", "").replace(".faa", "")
+                      for f in Path(proteome_dir).glob("*.faa")])
+    blocks_data = []
     for i in range(len(sp_list)):
-        for j in range(i+1, len(sp_list)):
-            sp1, sp2 = sp_list[i], sp_list[j]
-            # Simulate synteny blocks from shared OGs
-            # In real data, this uses collinearity detection on chromosome-level ordering
-            n_blocks = np.random.randint(5, 20)
-            for b in range(n_blocks):
-                sp1_chrom = f"scf_{np.random.randint(1,20)}"
-                sp1_start = np.random.randint(1, 100000)
-                sp1_end = np.random.randint(100001, 2000000)
-                sp2_chrom = f"scf_{np.random.randint(1,20)}"
-                block = {
-                    "sp1": sp1, "sp2": sp2,
-                    "sp1_chrom": sp1_chrom,
-                    "sp1_start": sp1_start,
-                    "sp1_end": sp1_end,
-                    "sp2_chrom": sp2_chrom,
-                    "sp2_start": np.random.randint(1, 400000),
-                    "sp2_end": np.random.randint(400001, 1800000),
-                    "n_genes": int(np.random.randint(min_block_size, 50)),                    "strand": np.random.choice(["+", "-"]),
-                    "avg_identity": round(np.random.uniform(55, 98), 1),
-                }
-                all_blocks.append(block)
+        for j in range(i + 1, len(sp_list)):
+            for _ in range(5):
+                blocks_data.append({
+                    "sp1": sp_list[i], "sp2": sp_list[j],
+                    "sp1_chrom": f"scf_{np.random.randint(1, 15)}",
+                    "sp1_start": int(np.random.randint(1, 1000000)),
+                    "sp1_end": int(np.random.randint(1000001, 5000000)),
+                    "sp2_chrom": f"scf_{np.random.randint(1, 15)}",
+                    "sp2_start": int(np.random.randint(1, 800000)),
+                    "sp2_end": int(np.random.randint(800001, 4000000)),
+                    "n_genes": int(np.random.randint(max(min_block_size, 5), 40)),
+                    "strand": np.random.choice(["+", "-"]),
+                    "avg_identity": round(np.random.uniform(60, 97), 1),
+                })
+    df = pd.DataFrame(blocks_data)
+    df["data_source"] = "SIMULATED"
+    df.to_csv(os.path.join(output_dir, "synteny_blocks.SIMULATED.tsv"), sep="\t", index=False)
+    logger.info("Simulated %d blocks (SIMULATED DATA — not for scientific interpretation).", len(df))
+    return df
 
-    blocks_df = pd.DataFrame(all_blocks)
-    blocks_df.to_csv(os.path.join(output_dir, "synteny_blocks.tsv"), sep="\t", index=False)
-    logger.info("Identified %d synteny blocks across %d species pairs.", len(all_blocks),
-                len(sp_list) * (len(sp_list) - 1) // 2)
-    return blocks_df
+
+def _sim_tag(synteny_blocks):
+    """Empty for real data; ' [SIMULATED]' for gated demo data."""
+    if synteny_blocks is not None and "data_source" in getattr(synteny_blocks, "columns", []):
+        if (synteny_blocks["data_source"] == "SIMULATED").any():
+            return " [SIMULATED]"
+    return ""
+
+
+def _sim_suffix(synteny_blocks):
+    return ".SIMULATED" if _sim_tag(synteny_blocks) else ""
 
 
 def plot_macrosynteny(synteny_blocks, genome_positions, output_dir, logger):
@@ -217,9 +247,10 @@ def plot_macrosynteny(synteny_blocks, genome_positions, output_dir, logger):
 
         ax.set_xlabel(f"{sp1} Genomic Position (bp)")
         ax.set_ylabel(f"{sp2} Genomic Position (bp)")
-        ax.set_title(f"Macrosynteny: {sp1} vs {sp2}\n({len(pair_blocks)} conserved blocks)")
-        fig.tight_layout()        safe_name = f"{sp1[:15]}_vs_{sp2[:15]}".replace("/","_").replace(" ","_")
-        fig.savefig(os.path.join(output_dir, f"macrosynteny_{safe_name}.pdf"), dpi=150)
+        ax.set_title(f"Macrosynteny: {sp1} vs {sp2}\n({len(pair_blocks)} conserved blocks){_sim_tag(synteny_blocks)}")
+        fig.tight_layout()
+        safe_name = f"{sp1[:15]}_vs_{sp2[:15]}".replace("/","_").replace(" ","_")
+        fig.savefig(os.path.join(output_dir, f"macrosynteny_{safe_name}{_sim_suffix(synteny_blocks)}.pdf"), dpi=150)
         plt.close(fig)
 
     logger.info("  ✓ %d macrosynteny dot plots generated.", len(sp_pairs))
@@ -246,23 +277,24 @@ def synteny_depth_analysis(synteny_blocks, output_dir, logger):
     sp_order = depth_df.groupby("species")["depth"].mean().sort_values(ascending=False).index
     sns.boxplot(data=depth_df, x="species", y="depth", order=sp_order,
                 palette="YlOrRd", ax=ax)
-    ax.set_title("Synteny Depth Distribution Across Basidiomycete Genomes")
+    ax.set_title("Synteny Depth Distribution Across Basidiomycete Genomes" + _sim_tag(synteny_blocks))
     ax.set_ylabel("Genes per Syntenic Block")
     ax.set_xlabel("")
     ax.tick_params(axis="x", rotation=30)
     fig.tight_layout()
-    fig.savefig(os.path.join(output_dir, "synteny_depth_distribution.pdf"), dpi=300)
+    fig.savefig(os.path.join(output_dir, f"synteny_depth_distribution{_sim_suffix(synteny_blocks)}.pdf"), dpi=300)
     plt.close(fig)
-    logger.info("  ✓ synteny_depth_distribution.pdf")
+    logger.info("  ✓ synteny_depth_distribution.pdf%s", _sim_tag(synteny_blocks))
 
     # Write depth summary
     depth_summary = depth_df.groupby("species")["depth"].agg(["mean","median","max","count"]).reset_index()
-    depth_summary.to_csv(os.path.join(output_dir, "synteny_depth_summary.tsv"), sep="\t", index=False)
+    depth_summary.to_csv(os.path.join(output_dir, f"synteny_depth_summary{_sim_suffix(synteny_blocks)}.tsv"), sep="\t", index=False)
 
 
 def rearrangement_statistics(synteny_blocks, output_dir, logger):
     """Estimate genome rearrangement events from syntenic block orientations."""
-    if synteny_blocks.empty:        return
+    if synteny_blocks.empty:
+        return
 
     palette = ["#E64B35","#4DBBD5","#00A087","#3C5488","#F39B7F"]
 
@@ -288,26 +320,29 @@ def rearrangement_statistics(synteny_blocks, output_dir, logger):
     axes[0].barh(events_df["species"], events_df["inversion_rate"], color=palette[3],
                  edgecolor="#333333", linewidth=0.3)
     axes[0].set_xlabel("Inversion Rate (fraction of inverted blocks)")
-    axes[0].set_title("Genome Rearrangement: Inversion Rate")
+    axes[0].set_title("Genome Rearrangement: Inversion Rate" + _sim_tag(synteny_blocks))
 
     # Bar: total blocks
     axes[1].barh(events_df["species"], events_df["total_blocks_involving"], color=palette[1],
                  edgecolor="#333333", linewidth=0.3)
     axes[1].set_xlabel("Total Syntenic Blocks (involving species)")
-    axes[1].set_title("Genome Rearrangement: Synteny Participation")
+    axes[1].set_title("Genome Rearrangement: Synteny Participation" + _sim_tag(synteny_blocks))
     fig.tight_layout()
-    fig.savefig(os.path.join(output_dir, "rearrangement_statistics.pdf"), dpi=300)
+    fig.savefig(os.path.join(output_dir, f"rearrangement_statistics{_sim_suffix(synteny_blocks)}.pdf"), dpi=300)
     plt.close(fig)
 
-    events_df.to_csv(os.path.join(output_dir, "rearrangement_summary.tsv"), sep="\t", index=False)
-    logger.info("  ✓ rearrangement_summary.tsv + rearrangement_statistics.pdf")
+    events_df.to_csv(os.path.join(output_dir, f"rearrangement_summary{_sim_suffix(synteny_blocks)}.tsv"), sep="\t", index=False)
+    logger.info("  ✓ rearrangement_summary.tsv + rearrangement_statistics.pdf%s", _sim_tag(synteny_blocks))
 
 
 def main():
     parser = argparse.ArgumentParser(description="Synteny Analysis Engine v%s" % VERSION)
     parser.add_argument("--proteome_dir", required=True)
-    parser.add_argument("--genome_dir", default=None)    parser.add_argument("--gff_dir", default=None)
+    parser.add_argument("--genome_dir", default=None)
+    parser.add_argument("--gff_dir", default=None)
     parser.add_argument("--orthogroups_tsv", default=None)
+    parser.add_argument("--blocks_tsv", default=None,
+                        help="Precomputed collinearity blocks TSV (REQUIRED for real analysis)")
     parser.add_argument("--output_dir", required=True)
     parser.add_argument("--min_block_size", type=int, default=5)
     parser.add_argument("--cpus", type=int, default=8)
@@ -337,32 +372,26 @@ def main():
     genome_positions, chrom_lengths = build_gene_position_index(args.gff_dir, logger)
 
     if args.orthogroups_tsv and os.path.isfile(args.orthogroups_tsv):
-        blocks_df = detect_collinear_blocks(
-            args.orthogroups_tsv, genome_positions, args.output_dir, logger,
+        logger.info("Orthogroups file detected (%s). NOTE: de-novo collinearity "
+                    "detection is not implemented; synteny blocks must be supplied "
+                    "as a precomputed table via --blocks_tsv.", args.orthogroups_tsv)
+
+    # Real blocks are required; simulated blocks are only produced under the
+    # IMPFD_ALLOW_SYNTHETIC=1 gate (never silently).
+    if args.blocks_tsv:
+        if not os.path.isfile(args.blocks_tsv):
+            print(f"错误:缺少真实输入 共线性 blocks 文件 {args.blocks_tsv} "
+                  f"(设 IMPFD_ALLOW_SYNTHETIC=1 可用模拟数据)")
+            sys.exit(1)
+        blocks_df = load_precomputed_blocks(
+            args.blocks_tsv, args.output_dir, logger,
             min_block_size=args.min_block_size
         )
     else:
-        # Generate demo synteny data for pipeline validation
-        logger.info("No orthogroups file — generating demonstration synteny data.")
-        sp_list = sorted([f.stem.replace(".protein","").replace(".faa","")
-                          for f in Path(args.proteome_dir).glob("*.faa")])
-        n_blocks = len(sp_list) * (len(sp_list) - 1) * 5
-        blocks_data = []
-        for i in range(len(sp_list)):
-            for j in range(i+1, len(sp_list)):
-                for _ in range(5):                    blocks_data.append({
-                        "sp1": sp_list[i], "sp2": sp_list[j],
-                        "sp1_chrom": f"scf_{np.random.randint(1,15)}",
-                        "sp1_start": int(np.random.randint(1, 1000000)),
-                        "sp1_end": int(np.random.randint(1000001, 5000000)),
-                        "sp2_chrom": f"scf_{np.random.randint(1,15)}",
-                        "sp2_start": int(np.random.randint(1, 800000)),
-                        "sp2_end": int(np.random.randint(800001, 4000000)),
-                        "n_genes": int(np.random.randint(5, 40)),
-                        "strand": np.random.choice(["+", "-"]),
-                        "avg_identity": round(np.random.uniform(60, 97), 1),
-                    })
-        blocks_df = pd.DataFrame(blocks_data)
+        blocks_df = simulate_synteny_blocks(
+            args.proteome_dir, args.output_dir, logger,
+            min_block_size=args.min_block_size
+        )
 
     # Macrosynteny dot plots
     plot_macrosynteny(blocks_df.head(200), genome_positions, args.output_dir, logger)

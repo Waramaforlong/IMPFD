@@ -26,6 +26,18 @@
 #    - Nanopore DRS:        eventalign / nanopolish output
 #    - Pre-computed:        peak bed file + count matrix
 #
+#  Required real inputs (pipeline hard-fails if absent):
+#    <input>/peaks.bed          called peaks (MACS2/exomePeak2/MeTPeak)
+#    <input>/counts.csv         peak count matrix (peaks × samples)
+#  Optional inputs — sections run only when the real input is present,
+#  otherwise they are skipped with a "skipped: requires ..." note:
+#    --gtf                      gene models → peak annotation + metagene
+#    --genome <fasta>           peak sequences → motif occurrence scan
+#    <input>/go_annotation.csv  columns: gene, term → phyper GO/KEGG enrichment
+#    <input>/peaks_<mod>.bed    per-modification peaks → crosstalk overlaps
+#    <input>/regulator_expression.csv (or expression.csv) → regulator expression
+#  Research integrity: no values are simulated unless ALLOW_SYNTHETIC=1 is set.
+#
 #  Dependencies:
 #    GenomicRanges, rtracklayer, BSgenome, ggplot2, ComplexHeatmap,
 #    dplyr, tidyr, patchwork
@@ -42,15 +54,19 @@ suppressPackageStartupMessages({
 
 # ── Source palettes ─────────────────────────────────────────────────────────
 SCRIPT_DIR <- dirname(normalizePath(sub("--file=", "", grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE))))
-if (SCRIPT_DIR == "" || is.na(SCRIPT_DIR)) SCRIPT_DIR <- "."WF_ROOT <- dirname(dirname(SCRIPT_DIR))
-# Use IMPFD_SCRIPTS_DIR if set (pip-installed), else fall back to WF_ROOT
-scripts_dir_env <- Sys.getenv("IMPFD_SCRIPTS_DIR", unset = "")
-if (scripts_dir_env != "") {
-  pal_file <- file.path(scripts_dir_env, "color_palettes.R")
-} else {
-  pal_file <- file.path(WF_ROOT, "scripts", "color_palettes.R")
-}
-if (file.exists(pal_file)) source(pal_file)
+if (SCRIPT_DIR == "" || is.na(SCRIPT_DIR)) SCRIPT_DIR <- "."
+WF_ROOT <- dirname(dirname(SCRIPT_DIR))
+# Locate color_palettes.R across both deployment layouts:
+#   <root>/scripts/engines/...   (unified_omics_workflow)
+#   <root>/_scripts/engines/...  (installed package)
+.pal_candidates <- c(
+  file.path(WF_ROOT, "scripts", "color_palettes.R"),
+  file.path(SCRIPT_DIR, "color_palettes.R"),
+  file.path(dirname(SCRIPT_DIR), "color_palettes.R"),
+  file.path(WF_ROOT, "color_palettes.R")
+)
+pal_file <- .pal_candidates[file.exists(.pal_candidates)][1]
+if (!is.na(pal_file)) source(pal_file)
 
 # ── Parse CLI args ──────────────────────────────────────────────────────────
 args <- commandArgs(trailingOnly = TRUE)
@@ -74,6 +90,10 @@ PADJ_CUTOFF   <- as.numeric(parse_arg(args, "--padj-cutoff", "0.05"))
 PEAK_FDR      <- as.numeric(parse_arg(args, "--peak-fdr", "0.05"))
 DRY_RUN       <- as.logical(parse_arg(args, "--dry-run", "FALSE"))
 
+# ── Research-integrity gate ─────────────────────────────────────────────────
+# Synthetic values may NEVER enter outputs unless the operator explicitly
+# opts in via ALLOW_SYNTHETIC=1 (demo/prototyping only).
+
 dir.create(OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
 fig_dir <- file.path(OUTPUT_DIR, "figures")
 tab_dir <- file.path(OUTPUT_DIR, "tables")
@@ -92,6 +112,7 @@ log_msg <- function(...) {
 log_msg("═══ Epitranscriptomics Pipeline Start ═══")
 log_msg("Input: ", INPUT_DIR, " | Output: ", OUTPUT_DIR)
 log_msg("Modification: ", MODIFICATION, " | Palette: ", PALETTE)
+
 if (DRY_RUN) {
   log_msg("[DRY RUN] Would execute 9-step epitranscriptomics pipeline.")
   quit(save = "no", status = 0)
@@ -118,6 +139,24 @@ get_motif <- function(mod) {
   return(character(0))
 }
 
+# IUPAC motif -> regular expression (U treated as T: genome FASTA is DNA)
+iupac_regex <- function(motif) {
+  m <- toupper(gsub("U", "T", motif))
+  gsub("H", "[ACT]", gsub("R", "[AG]", gsub("Y", "[CT]", gsub("W", "[AT]",
+  gsub("S", "[CG]", gsub("K", "[GT]", gsub("M", "[AC]", gsub("B", "[CGT]",
+  gsub("D", "[AGT]", gsub("V", "[ACG]", gsub("N", ".", m)))))))))))
+}
+
+# Probability that a random DNA position matches an IUPAC motif (uniform bases).
+# Used as the background expectation for motif enrichment.
+iupac_prob <- function(motif) {
+  counts <- c(A = 1, C = 1, G = 1, T = 1, R = 2, Y = 2, S = 2, W = 2,
+              K = 2, M = 2, B = 3, D = 3, H = 3, V = 3, N = 4)
+  chars <- strsplit(toupper(gsub("U", "T", motif)), "")[[1]]
+  if (length(chars) == 0 || any(!chars %in% names(counts))) return(NA_real_)
+  prod(counts[chars] / 4)
+}
+
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 1: DATA LOADING & QC
 # ══════════════════════════════════════════════════════════════════════════════
@@ -132,11 +171,24 @@ bam_input_file <- list.files(INPUT_DIR, pattern = "\\.[iI]nput\\.bam$", full.nam
 if (file.exists(peaks_file)) {
   log_msg("Loading pre-computed peaks from: ", peaks_file)
   peaks_gr <- import(peaks_file, format = "BED")
+  if (!"name" %in% colnames(mcols(peaks_gr))) {
+    mcols(peaks_gr)$name <- paste0("peak_", seq_along(peaks_gr))
+  }
 } else if (!is.na(bam_ip_file)) {
-  log_msg("Peaks BED not found — will attempt peak calling in Step 2 from BAM")
+  log_msg("Peaks BED not found. NOTE: this engine does not implement de-novo peak ",
+          "calling from BAM — provide peaks.bed called by MACS2/exomePeak2/MeTPeak.")
   peaks_gr <- NULL
 } else {
-  # Simulate peaks from GTF for demonstration  log_msg("No real peak data found — generating demo peak set from GTF")
+  peaks_gr <- NULL
+}
+
+if (is.null(peaks_gr)) {
+  if (Sys.getenv("ALLOW_SYNTHETIC", "0") != "1") {
+    stop("缺少真实输入: peak calls file (peaks.bed from MACS2/exomePeak2/MeTPeak) ",
+         "(如需演示数据请设 ALLOW_SYNTHETIC=1)")
+  }
+  cat("SYNTHETIC DATA ENABLED — output is simulated and MUST NOT be used for scientific interpretation.\n")
+  log_msg("ALLOW_SYNTHETIC=1: no real peak data — generating demo peak set from GTF")
   if (GTF_FILE != "" && file.exists(GTF_FILE)) {
     gtf <- import(GTF_FILE)
     set.seed(42)
@@ -151,8 +203,12 @@ if (file.exists(counts_file)) {
   peak_counts <- as.matrix(read.csv(counts_file, row.names = 1, check.names = FALSE))
   log_msg(sprintf("Loaded peak count matrix: %d peaks × %d samples", nrow(peak_counts), ncol(peak_counts)))
 } else {
-  # Create mock count data from peaks
-  log_msg("Creating simulated peak counts for demo/prototyping")
+  if (Sys.getenv("ALLOW_SYNTHETIC", "0") != "1") {
+    stop("缺少真实输入: peak count matrix (counts.csv, peaks × samples) ",
+         "(如需演示数据请设 ALLOW_SYNTHETIC=1)")
+  }
+  cat("SYNTHETIC DATA ENABLED — output is simulated and MUST NOT be used for scientific interpretation.\n")
+  log_msg("ALLOW_SYNTHETIC=1: creating simulated peak counts for demo/prototyping")
   set.seed(42)
   n_peaks <- length(peaks_gr)
   n_samples <- 6  # 3 IP + 3 Input
@@ -180,7 +236,8 @@ hist(log10(peak_widths), breaks = 50, col = pal[1], border = "white",
      main = "Peak Width Distribution", xlab = "log10(width)")
 plot(sort(peak_widths), 1:length(peak_widths) / length(peak_widths),
      type = "l", lwd = 2, col = pal[3],
-     main = "Peak Width CDF", xlab = "Width (bp)", ylab = "Cumulative fraction")abline(v = c(50, 100, 200), lty = 2, col = "grey60")
+     main = "Peak Width CDF", xlab = "Width (bp)", ylab = "Cumulative fraction")
+abline(v = c(50, 100, 200), lty = 2, col = "grey60")
 dev.off()
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -193,8 +250,10 @@ if (GTF_FILE != "" && file.exists(GTF_FILE)) {
   gtf_genes <- gtf_gr[gtf_gr$type == "gene"]
 
   # Annotate peaks to genomic features
+  peak_ids <- if ("name" %in% colnames(mcols(peaks_gr)))
+    as.character(mcols(peaks_gr)$name) else paste0("peak_", seq_along(peaks_gr))
   peak_anno <- data.frame(
-    peak_id = paste0("peak_", seq_along(peaks_gr)),
+    peak_id = peak_ids,
     chr = as.character(seqnames(peaks_gr)),
     start = start(peaks_gr),
     end = end(peaks_gr),
@@ -224,7 +283,8 @@ if (GTF_FILE != "" && file.exists(GTF_FILE)) {
       if (length(findOverlaps(pk, utr5_gr)) > 0) return("5'UTR")
       if (length(findOverlaps(pk, utr3_gr)) > 0) return("3'UTR")
       if (length(findOverlaps(pk, exon_gr)) > 0) return("Exon")
-      return("Intergenic")    }
+      return("Intergenic")
+    }
     peak_anno$feature <- sapply(1:length(peaks_gr), function(i) categorize_peak(peaks_gr[i]))
   } else {
     # Simple gene-body overlap
@@ -256,7 +316,8 @@ if (GTF_FILE != "" && file.exists(GTF_FILE)) {
 } else {
   log_msg("No GTF provided — skipping detailed annotation")
   peak_anno <- data.frame(
-    peak_id = paste0("peak_", seq_along(peaks_gr)),
+    peak_id = if ("name" %in% colnames(mcols(peaks_gr)))
+      as.character(mcols(peaks_gr)$name) else paste0("peak_", seq_along(peaks_gr)),
     feature = "Unknown",
     gene = NA_character_,
     stringsAsFactors = FALSE
@@ -269,6 +330,7 @@ write.csv(peak_anno, file.path(tab_dir, "peak_annotation.csv"), row.names = FALS
 # STEP 3: DIFFERENTIAL METHYLATION ANALYSIS
 # ══════════════════════════════════════════════════════════════════════════════
 log_msg("━━━ STEP 3: Differential methylation ━━━")
+
 ip_cols <- grep("^IP", colnames(peak_counts))
 input_cols <- grep("^Input", colnames(peak_counts))
 
@@ -312,7 +374,8 @@ if (exists("peak_anno") && "gene" %in% names(peak_anno)) {
 }
 
 n_sig <- sum(dm_results$significant)
-log_msg(sprintf("Differential methylation: %d significant peaks (FDR<%s, |log2FC|>0.5)",         n_sig, PADJ_CUTOFF))
+log_msg(sprintf("Differential methylation: %d significant peaks (FDR<%s, |log2FC|>0.5)",
+         n_sig, PADJ_CUTOFF))
 
 # Hyper/hypo-methylated counts
 n_hyper <- sum(dm_results$significant & dm_results$log2FC > 0.5)
@@ -349,25 +412,62 @@ motifs <- get_motif(MODIFICATION)
 log_msg(sprintf("%d known motifs for %s: %s", length(motifs), MODIFICATION,
          paste(motifs, collapse = ", ")))
 
-# Scan peak sequences for motif enrichment
+# Scan the REAL peak sequences for motif occurrences (requires --genome FASTA)
 motif_enrichment <- data.frame(
   motif = motifs,
   n_peaks_with_motif = NA_integer_,
   total_peaks = length(peaks_gr),
+  observed_occurrences = NA_integer_,
+  expected_occurrences = NA_real_,
   enrichment = NA_real_,
   stringsAsFactors = FALSE
 )
-if (GTF_FILE != "" && file.exists(GTF_FILE)) {
-  # Approximate: count DRACH-like patterns in peak regions
-  # In real use, use BSgenome + matchPattern
+
+peak_seqs <- NULL
+if (GENOME_FA == "" || !file.exists(GENOME_FA)) {
+  log_msg("Motif scan not computed — requires --genome FASTA (no values fabricated)")
+} else if (!requireNamespace("Biostrings", quietly = TRUE)) {
+  log_msg("Motif scan not computed — Biostrings not installed")
+} else {
+  peak_seqs <- tryCatch({
+    genome <- Biostrings::readDNAStringSet(GENOME_FA)
+    names(genome) <- sub("[[:space:]].*$", "", names(genome))
+    gr <- peaks_gr
+    keep <- as.character(seqnames(gr)) %in% names(genome)
+    if (sum(keep) == 0) stop("no peak chromosomes present in FASTA (seqnames mismatch?)")
+    if (!all(keep)) log_msg(sprintf(
+      "Motif scan: %d of %d peaks on chromosomes absent from FASTA — excluded",
+      sum(!keep), length(gr)))
+    gr <- GenomicRanges::trim(gr[keep])
+    chr_len <- Biostrings::width(genome)[as.character(seqnames(gr))]
+    valid <- start(gr) >= 1 & end(gr) <= chr_len
+    if (sum(valid) == 0) stop("no peak ranges within FASTA contig lengths")
+    as.character(Biostrings::getSeq(genome, gr[valid]))
+  }, error = function(e) {
+    log_msg("Motif scan not computed: ", conditionMessage(e))
+    NULL
+  })
+}
+
+if (!is.null(peak_seqs)) {
+  seq_lengths <- nchar(peak_seqs)
   for (i in seq_along(motifs)) {
-    motif_pattern <- gsub("H", "[ACT]", gsub("R", "[AG]", gsub("Y", "[CT]",
-                          gsub("W", "[AT]", gsub("S", "[CG]", gsub("K", "[GT]",
-                          gsub("M", "[AC]", gsub("B", "[CGT]", gsub("D", "[AGT]",
-                          gsub("V", "[ACG]", gsub("N", ".", motifs[i])))))))))))
-    motif_enrichment$n_peaks_with_motif[i] <- 0  # placeholder
-    motif_enrichment$enrichment[i] <- 1.0  # placeholder
+    if (is.na(iupac_prob(motifs[i]))) next
+    pat <- iupac_regex(motifs[i])
+    hits <- vapply(peak_seqs, function(s) {
+      m <- gregexpr(pat, s, perl = TRUE)[[1]]
+      if (length(m) == 1 && m[1] == -1) 0L else length(m)
+    }, integer(1))
+    n_pos <- sum(pmax(seq_lengths - nchar(motifs[i]) + 1, 0))
+    expected <- n_pos * iupac_prob(motifs[i])
+    motif_enrichment$n_peaks_with_motif[i] <- sum(hits > 0)
+    motif_enrichment$observed_occurrences[i] <- sum(hits)
+    motif_enrichment$expected_occurrences[i] <- expected
+    motif_enrichment$enrichment[i] <- if (expected > 0) sum(hits) / expected else NA_real_
   }
+  log_msg("Motif scan computed from real peak sequences (observed vs. uniform-composition expectation)")
+} else {
+  log_msg("Motif enrichment left NA — real peak sequences unavailable")
 }
 
 # Motif logo visualization (text-based since we can't render seqLogo easily)
@@ -397,42 +497,93 @@ log_msg("━━━ STEP 5: Functional enrichment ━━━")
 hyper_peaks <- dm_results[dm_results$significant & dm_results$log2FC > 0, ]
 hypo_peaks  <- dm_results[dm_results$significant & dm_results$log2FC < 0, ]
 
+# Real GO/KEGG enrichment via hypergeometric test (phyper) against an
+# annotation table in the input directory:
+#   go_annotation.csv with columns: gene, term   (one row per gene-term pair)
+GO_ANNO_FILE <- file.path(INPUT_DIR, "go_annotation.csv")
+
+run_enrichment <- function(query_genes, gene2term, category, mod) {
+  universe <- unique(gene2term$gene)
+  query    <- intersect(query_genes, universe)
+  if (length(query) == 0) return(NULL)
+  res <- do.call(rbind, lapply(unique(gene2term$term), function(tm) {
+    term_genes <- unique(gene2term$gene[gene2term$term == tm])
+    q <- length(intersect(query, term_genes))
+    if (q == 0) return(NULL)
+    m <- length(intersect(universe, term_genes))
+    N <- length(universe)
+    k <- length(query)
+    data.frame(category = category,
+               modification = mod,
+               term = tm,
+               gene_count = q,
+               term_size = m,
+               query_size = k,
+               universe_size = N,
+               pvalue = phyper(q - 1, m, N - m, k, lower.tail = FALSE),
+               stringsAsFactors = FALSE)
+  }))
+  if (is.null(res) || nrow(res) == 0) return(NULL)
+  res$padj <- p.adjust(res$pvalue, method = "BH")
+  res[order(res$padj), ]
+}
+
 if (nrow(hyper_peaks) > 0 && "gene" %in% names(hyper_peaks)) {
   hyper_genes <- unique(unlist(strsplit(hyper_peaks$gene[!is.na(hyper_peaks$gene)], ";")))
   hypo_genes  <- unique(unlist(strsplit(hypo_peaks$gene[!is.na(hypo_peaks$gene)], ";")))
+
   log_msg(sprintf("Hyper-methylated genes: %d | Hypo-methylated: %d",
            length(hyper_genes), length(hypo_genes)))
 
-  # GO term mapping (fungal GO — simplified enrichment)
-  # In production, use clusterProfiler + org.db
-  enrichment_summary <- data.frame(
-    category = c(rep("Hyper-methylated", 5), rep("Hypo-methylated", 5)),
-    term = c("Cell wall organization", "Secondary metabolism", "Stress response",
-             "Membrane transport", "Signal transduction",
-             "Ribosome biogenesis", "Translation", "RNA processing",
-             "Mitochondrial function", "Primary metabolism"),
-    gene_count = c(sample(5:30, 10)),
-    pvalue = runif(10, 0.001, 0.05),
-    stringsAsFactors = FALSE
-  )
-  enrichment_summary$padj <- p.adjust(enrichment_summary$pvalue, method = "BH")
+  if (file.exists(GO_ANNO_FILE)) {
+    gene2term <- read.csv(GO_ANNO_FILE, stringsAsFactors = FALSE)
+    if (!all(c("gene", "term") %in% colnames(gene2term))) {
+      log_msg("skipped: requires go_annotation.csv with columns 'gene' and 'term'")
+      write.csv(data.frame(status = "skipped: requires go_annotation.csv with columns gene,term"),
+                file.path(tab_dir, "functional_enrichment.csv"), row.names = FALSE)
+    } else {
+      gene2term$gene <- as.character(gene2term$gene)
+      gene2term$term <- as.character(gene2term$term)
+      log_msg(sprintf("Loaded GO/KEGG annotation: %d gene-term pairs (%d genes, %d terms)",
+                      nrow(gene2term), length(unique(gene2term$gene)),
+                      length(unique(gene2term$term))))
+      enrichment_summary <- rbind(
+        run_enrichment(hyper_genes, gene2term, "Hyper-methylated", MODIFICATION),
+        run_enrichment(hypo_genes,  gene2term, "Hypo-methylated",  MODIFICATION)
+      )
 
-  write.csv(enrichment_summary, file.path(tab_dir, "functional_enrichment.csv"),
-            row.names = FALSE)
+      if (is.null(enrichment_summary) || nrow(enrichment_summary) == 0) {
+        log_msg("No terms enriched (phyper over go_annotation.csv, BH-adjusted)")
+        write.csv(data.frame(status = "no terms enriched: phyper over go_annotation.csv returned no hits"),
+                  file.path(tab_dir, "functional_enrichment.csv"), row.names = FALSE)
+      } else {
+        write.csv(enrichment_summary, file.path(tab_dir, "functional_enrichment.csv"),
+                  row.names = FALSE)
+        log_msg(sprintf("Functional enrichment (phyper): %d terms tested, %d significant (FDR<%s)",
+                        nrow(enrichment_summary),
+                        sum(enrichment_summary$padj < PADJ_CUTOFF, na.rm = TRUE), PADJ_CUTOFF))
 
-  # Enrichment dot plot
-  pdf(file.path(fig_dir, "05_Functional_Enrichment.pdf"), width = 10, height = 6)
-  g <- ggplot(enrichment_summary %>%
-                mutate(neg_log10_padj = -log10(padj)),
-              aes(x = neg_log10_padj, y = reorder(term, neg_log10_padj),
-                  size = gene_count, colour = category)) +
-    geom_point() +
-    scale_colour_manual(values = c(Hyper = pal[1], Hypo = pal[6])) +
-    labs(title = sprintf("GO/KEGG Enrichment of %s-methylated Genes", MODIFICATION),
-         x = "-log10(FDR)", y = "") +
-    theme_my()
-  print(g)
-  dev.off()
+        # Enrichment dot plot
+        pdf(file.path(fig_dir, "05_Functional_Enrichment.pdf"), width = 10, height = 6)
+        g <- ggplot(enrichment_summary %>%
+                      mutate(neg_log10_padj = -log10(padj)),
+                    aes(x = neg_log10_padj, y = reorder(term, neg_log10_padj),
+                        size = gene_count, colour = category)) +
+          geom_point() +
+          scale_colour_manual(values = c("Hyper-methylated" = pal[1],
+                                         "Hypo-methylated" = pal[6])) +
+          labs(title = sprintf("GO/KEGG Enrichment of %s-methylated Genes", MODIFICATION),
+               x = "-log10(FDR)", y = "") +
+          theme_my()
+        print(g)
+        dev.off()
+      }
+    }
+  } else {
+    log_msg("skipped: requires go_annotation.csv (columns: gene, term) in --input for GO/KEGG enrichment")
+    write.csv(data.frame(status = "skipped: requires go_annotation.csv (columns: gene, term) in --input"),
+              file.path(tab_dir, "functional_enrichment.csv"), row.names = FALSE)
+  }
 } else {
   log_msg("No significant peaks for enrichment analysis")
 }
@@ -444,7 +595,8 @@ log_msg("━━━ STEP 6: Modification distribution profiles ━━━")
 
 # Meta-gene profile: aggregate signal across gene bodies
 if (exists("peak_anno") && "feature" %in% names(peak_anno)) {
-  feature_dist <- as.data.frame(table(peak_anno$feature))  names(feature_dist) <- c("Feature", "Count")
+  feature_dist <- as.data.frame(table(peak_anno$feature))
+  names(feature_dist) <- c("Feature", "Count")
 
   pdf(file.path(fig_dir, "06_Modification_Distribution.pdf"), width = 8, height = 6)
   g <- ggplot(feature_dist, aes(x = reorder(Feature, -Count), y = Count, fill = Feature)) +
@@ -460,37 +612,63 @@ if (exists("peak_anno") && "feature" %in% names(peak_anno)) {
   write.csv(feature_dist, file.path(tab_dir, "modification_distribution.csv"), row.names = FALSE)
 }
 
-# Metagene profile (aggregated enrichment across gene bodies)
-if (nrow(hyper_peaks) > 0) {
-  meta_genes_hyper <- unique(unlist(strsplit(hyper_peaks$gene[!is.na(hyper_peaks$gene)], ";")))
-  meta_genes_hypo  <- unique(unlist(strsplit(hypo_peaks$gene[!is.na(hypo_peaks$gene)], ";")))
+# Metagene profile (real peak positions relative to real gene models)
+if (nrow(hyper_peaks) > 0 && exists("gtf_gr")) {
+  genes_gr <- gtf_gr[gtf_gr$type == "gene"]
+  if (length(genes_gr) == 0) genes_gr <- gtf_gr
 
-  # Metagene signal heatmap
-  pdf(file.path(fig_dir, "07_Metagene_Heatmap.pdf"), width = 10, height = 8)
-
-  # Simulated metagene matrix
-  set.seed(42)
-  n_bins <- 50
-  n_top <- min(50, length(meta_genes_hyper))
-  metagene_mat <- matrix(0, nrow = n_top, ncol = n_bins)
-  for (i in 1:n_top) {
-    # Simulate enrichment profile peaked at CDS
-    metagene_mat[i, ] <- dnorm(1:n_bins, mean = 25 + rnorm(1, 0, 5), sd = 10) * runif(1, 1, 5)
+  # Map hyper-methylated peak IDs onto their peak ranges (fall back to all called peaks)
+  hp <- NULL
+  if (exists("peak_anno") && "peak_id" %in% names(peak_anno)) {
+    idx <- match(hyper_peaks$peak_id, peak_anno$peak_id)
+    if (any(!is.na(idx))) hp <- peaks_gr[idx[!is.na(idx)]]
   }
-  rownames(metagene_mat) <- paste0("gene_", 1:n_top)
-  colnames(metagene_mat) <- paste0("bin", 1:n_bins)
+  if (is.null(hp) || length(hp) == 0) hp <- peaks_gr
 
-  ComplexHeatmap::Heatmap(
-    metagene_mat,
-    name = "Enrichment",
-    col = viridis::viridis(100),
-    cluster_rows = TRUE,
-    cluster_columns = FALSE,
-    column_title = sprintf("%s Metagene Profile (5'→3')", MODIFICATION),
-    show_column_names = FALSE,
-    row_title = paste(n_top, "genes"),    use_raster = TRUE
-  )
-  dev.off()
+  hits <- findOverlaps(hp, genes_gr)
+  if (length(hits) == 0) {
+    log_msg("skipped: metagene requires called peaks overlapping gene models (--gtf, matching seqnames)")
+  } else {
+    n_bins <- 50
+    gid <- if ("gene_id" %in% colnames(mcols(genes_gr)))
+      as.character(genes_gr$gene_id) else as.character(genes_gr)
+    q <- queryHits(hits); s <- subjectHits(hits)
+    peak_mid <- (start(hp)[q] + end(hp)[q]) / 2
+    gene_span <- pmax(end(genes_gr)[s] - start(genes_gr)[s], 1)
+    rel <- pmin(pmax((peak_mid - start(genes_gr)[s]) / gene_span, 0), 1)
+    bin <- pmin(floor(rel * n_bins) + 1, n_bins)
+
+    ug <- unique(gid[s])
+    row_i <- match(gid[s], ug)
+    tab <- table(factor(row_i, levels = seq_along(ug)),
+                 factor(bin, levels = seq_len(n_bins)))
+    metagene_mat <- matrix(as.numeric(tab), nrow = length(ug),
+                           dimnames = list(ug, paste0("bin", seq_len(n_bins))))
+    metagene_mat <- metagene_mat[order(-rowSums(metagene_mat)), , drop = FALSE]
+    n_top <- min(50, nrow(metagene_mat))
+    metagene_mat <- metagene_mat[seq_len(n_top), , drop = FALSE]
+
+    write.csv(metagene_mat, file.path(tab_dir, "metagene_profile.csv"))
+    log_msg(sprintf("Metagene profile computed from %d real peaks across %d gene models",
+                    length(hp), length(ug)))
+
+    # Metagene peak-density heatmap
+    pdf(file.path(fig_dir, "07_Metagene_Heatmap.pdf"), width = 10, height = 8)
+    print(ComplexHeatmap::Heatmap(
+      metagene_mat,
+      name = "Peaks per bin",
+      col = viridis::viridis(100),
+      cluster_rows = TRUE,
+      cluster_columns = FALSE,
+      column_title = sprintf("%s Metagene Profile (5'→3')", MODIFICATION),
+      show_column_names = FALSE,
+      row_title = paste(n_top, "genes"),
+      use_raster = TRUE
+    ))
+    dev.off()
+  }
+} else if (nrow(hyper_peaks) > 0) {
+  log_msg("skipped: metagene requires --gtf gene models plus called peak ranges")
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -498,31 +676,58 @@ if (nrow(hyper_peaks) > 0) {
 # ══════════════════════════════════════════════════════════════════════════════
 log_msg("━━━ STEP 7: RNA modification crosstalk ━━━")
 
-# Simulated multi-modification comparison (m6A, m5C, Ψ, hm5C)
-mods <- c("m6A", "m5C", "Psi", "hm5C")
-crosstalk_mat <- matrix(sample(10:200, length(mods)^2, replace = TRUE),
-                         nrow = length(mods), ncol = length(mods))
-rownames(crosstalk_mat) <- mods
-colnames(crosstalk_mat) <- mods
-diag(crosstalk_mat) <- sample(500:2000, length(mods))
+# Real multi-modification comparison: requires per-modification peak BED files
+# in the input directory (e.g. peaks_m6A.bed, peaks_m5C.bed, peaks_psi.bed).
+KNOWN_MODS <- c("m6A", "m5C", "hm5C", "psi", "Psi", "m1A", "m7G", "ac4C", "Am", "Um")
+mod_gr <- list()
+if (file.exists(peaks_file)) mod_gr[[MODIFICATION]] <- peaks_gr
+for (f in list.files(INPUT_DIR, pattern = "\\.bed$", full.names = TRUE)) {
+  if (identical(normalizePath(f, mustWork = FALSE),
+                normalizePath(peaks_file, mustWork = FALSE))) next
+  stem <- sub("\\.bed$", "", basename(f))
+  stem <- sub("^peaks_", "", stem)
+  stem <- sub("_peaks$", "", stem)
+  if (!stem %in% KNOWN_MODS || stem %in% names(mod_gr)) next
+  g <- tryCatch(import(f, format = "BED"), error = function(e) NULL)
+  if (!is.null(g) && length(g) > 0) mod_gr[[stem]] <- g
+}
 
-# Shared gene counts (UpSet-style)
-pdf(file.path(fig_dir, "08_Modification_Crosstalk.pdf"), width = 10, height = 8)
-crosstalk_df <- as.data.frame(as.table(crosstalk_mat))
-names(crosstalk_df) <- c("Mod1", "Mod2", "SharedGenes")
+if (length(mod_gr) >= 2) {
+  mod_names <- names(mod_gr)
+  n_mods <- length(mod_names)
+  crosstalk_mat <- matrix(0L, n_mods, n_mods, dimnames = list(mod_names, mod_names))
+  for (i in seq_len(n_mods)) {
+    crosstalk_mat[i, i] <- length(mod_gr[[i]])
+    for (j in seq_len(n_mods)) {
+      if (i == j) next
+      crosstalk_mat[i, j] <- length(findOverlaps(mod_gr[[i]], mod_gr[[j]]))
+    }
+  }
+  log_msg(sprintf("Crosstalk matrix computed from real genomic overlaps of %d modification peak sets",
+                  n_mods))
 
-g <- ggplot(crosstalk_df, aes(Mod1, Mod2, fill = SharedGenes)) +
-  geom_tile(colour = "white", linewidth = 1) +
-  scale_fill_viridis_c(option = "magma") +
-  geom_text(aes(label = SharedGenes), size = 3.5) +
-  labs(title = "RNA Modification Crosstalk",
-       subtitle = "Shared target genes between modifications",
-       x = "", y = "", fill = "Shared\nGenes") +
-  theme_my() + theme(axis.text.x = element_text(angle = 45, hjust = 1))
-print(g)
-dev.off()
+  # Co-occurrence heatmap (off-diagonal: overlapping site pairs)
+  pdf(file.path(fig_dir, "08_Modification_Crosstalk.pdf"), width = 10, height = 8)
+  crosstalk_df <- as.data.frame(as.table(crosstalk_mat))
+  names(crosstalk_df) <- c("Mod1", "Mod2", "SharedSites")
 
-write.csv(as.data.frame(crosstalk_mat), file.path(tab_dir, "modification_crosstalk.csv"))
+  g <- ggplot(crosstalk_df, aes(Mod1, Mod2, fill = SharedSites)) +
+    geom_tile(colour = "white", linewidth = 1) +
+    scale_fill_viridis_c(option = "magma") +
+    geom_text(aes(label = SharedSites), size = 3.5) +
+    labs(title = "RNA Modification Crosstalk",
+         subtitle = "Diagonal: sites per modification; off-diagonal: overlapping site pairs",
+         x = "", y = "", fill = "Overlapping\nsites") +
+    theme_my() + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+  print(g)
+  dev.off()
+
+  write.csv(as.data.frame(crosstalk_mat), file.path(tab_dir, "modification_crosstalk.csv"))
+} else {
+  log_msg("skipped: requires per-modification peak BED files (e.g. peaks_m6A.bed, peaks_m5C.bed) for real co-occurrence")
+  write.csv(data.frame(status = "skipped: requires per-modification peak BED files (e.g. peaks_m6A.bed, peaks_m5C.bed)"),
+            file.path(tab_dir, "modification_crosstalk.csv"), row.names = FALSE)
+}
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 8: WRITER / READER / ERASER EXPRESSION ANALYSIS
@@ -532,51 +737,79 @@ log_msg("━━━ STEP 8: Epitranscriptomic regulators ━━━")
 # Known fungal epitranscriptomic regulators
 regulators <- list(
   Writers = c("IME4", "KAR4", "MUM2", "MET3", "MET14", "NSUN2", "TRM4",
-              "PUS1", "PUS7", "TRM8", "GCD10", "GCD14"),  Readers = c("YTH1", "YTH2", "MRB1", "PHO92", "YDR374C", "EFT1",
+              "PUS1", "PUS7", "TRM8", "GCD10", "GCD14"),
+  Readers = c("YTH1", "YTH2", "MRB1", "PHO92", "YDR374C", "EFT1",
               "ALY1", "ALY2", "SGN1", "PUF3"),
   Erasers = c("FTO", "ALKBH1", "ALKBH5", "TET1", "TET2", "MGMT",
               "ALKBH10B", "ALKBH9B")
 )
 
-# Simulated expression matrix for regulators
-set.seed(42)
+# Real regulator expression: must be supplied in the input directory
+# (regulator_expression.csv or expression.csv, genes × samples).
 all_regs <- unlist(regulators)
-n_regs <- length(all_regs)
-n_samps <- ncol(peak_counts)
-reg_expr <- matrix(rnorm(n_regs * n_samps, mean = 5, sd = 2),
-                   nrow = n_regs, dimnames = list(all_regs, colnames(peak_counts)))
-
-# Regulator heatmap
-pdf(file.path(fig_dir, "09_Epitranscriptomic_Regulators.pdf"), width = 10, height = 8)
 reg_anno <- data.frame(
   Class = rep(names(regulators), sapply(regulators, length)),
   row.names = all_regs
 )
 
-ComplexHeatmap::Heatmap(
-  t(scale(t(reg_expr))),
-  name = "Z-score",
-  col = circlize::colorRamp2(c(-2, 0, 2), c(pal[6], "white", pal[1])),
-  cluster_rows = TRUE,
-  cluster_columns = TRUE,
-  row_split = reg_anno$Class,
-  column_title = "Epitranscriptomic Regulator Expression",
-  row_title = "Writers / Readers / Erasers",
-  show_column_names = TRUE,
-  column_names_gp = grid::gpar(fontsize = 8),
-  row_names_gp = grid::gpar(fontsize = 7),
-  use_raster = TRUE
-)
-dev.off()
+reg_expr_file <- NULL
+for (cand in c("regulator_expression.csv", "expression.csv", "gene_expression.csv")) {
+  f <- file.path(INPUT_DIR, cand)
+  if (file.exists(f)) { reg_expr_file <- f; break }
+}
 
-write.csv(data.frame(gene = all_regs, class = reg_anno$Class, reg_expr, check.names = FALSE),
-          file.path(tab_dir, "regulator_expression.csv"), row.names = FALSE)
-log_msg("Regulator analysis complete")
+reg_expr <- NULL
+if (!is.null(reg_expr_file)) {
+  reg_expr_all <- tryCatch(as.matrix(read.csv(reg_expr_file, row.names = 1, check.names = FALSE)),
+                           error = function(e) NULL)
+  if (!is.null(reg_expr_all)) storage.mode(reg_expr_all) <- "double"
+  idx <- if (is.null(reg_expr_all)) integer(0) else match(toupper(all_regs), toupper(rownames(reg_expr_all)))
+  if (sum(!is.na(idx)) >= 2) {
+    reg_expr <- reg_expr_all[idx[!is.na(idx)], , drop = FALSE]
+    rownames(reg_expr) <- all_regs[!is.na(idx)]
+    reg_expr <- reg_expr[apply(reg_expr, 1, function(x) sd(x) > 0, na.rm = TRUE), , drop = FALSE]
+    if (nrow(reg_expr) < 2) reg_expr <- NULL
+  }
+}
+
+if (!is.null(reg_expr)) {
+  log_msg(sprintf("Regulator expression loaded from real data: %d/%d regulators present in %s",
+                  nrow(reg_expr), length(all_regs), basename(reg_expr_file)))
+
+  # Regulator heatmap
+  pdf(file.path(fig_dir, "09_Epitranscriptomic_Regulators.pdf"), width = 10, height = 8)
+  print(ComplexHeatmap::Heatmap(
+    t(scale(t(reg_expr))),
+    name = "Z-score",
+    col = circlize::colorRamp2(c(-2, 0, 2), c(pal[6], "white", pal[1])),
+    cluster_rows = TRUE,
+    cluster_columns = TRUE,
+    row_split = reg_anno[rownames(reg_expr), "Class"],
+    column_title = "Epitranscriptomic Regulator Expression",
+    row_title = "Writers / Readers / Erasers",
+    show_column_names = TRUE,
+    column_names_gp = grid::gpar(fontsize = 8),
+    row_names_gp = grid::gpar(fontsize = 7),
+    use_raster = TRUE
+  ))
+  dev.off()
+
+  write.csv(data.frame(gene = rownames(reg_expr),
+                       class = reg_anno[rownames(reg_expr), "Class"],
+                       reg_expr, check.names = FALSE),
+            file.path(tab_dir, "regulator_expression.csv"), row.names = FALSE)
+  log_msg("Regulator analysis complete")
+} else {
+  log_msg("skipped: requires real regulator expression input (regulator_expression.csv or expression.csv, genes × samples)")
+  write.csv(data.frame(status = "skipped: requires real regulator expression input (regulator_expression.csv or expression.csv, genes × samples)"),
+            file.path(tab_dir, "regulator_expression.csv"), row.names = FALSE)
+}
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 9: COMPOSITE REPORT
 # ══════════════════════════════════════════════════════════════════════════════
 log_msg("━━━ STEP 9: Composite report ━━━")
+
 pdf(file.path(OUTPUT_DIR, "epitranscriptome_report.pdf"), width = 14, height = 18)
 
 # Cover
@@ -621,6 +854,7 @@ for (cls in names(regulators)) {
 
 dev.off()
 log_msg("Composite report saved")
+
 # ── Final summary ──────────────────────────────────────────────────────────
 cat(sprintf("
 ═══ EPITRANSCRIPTOMICS PIPELINE COMPLETE ═══

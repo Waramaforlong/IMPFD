@@ -42,7 +42,8 @@ from impfd.digital_cell.config import DC_DIR as ROOT
 DC_DIR = f"{ROOT}/fungal_digital_cell"
 os.makedirs(DC_DIR, exist_ok=True)
 
-# ═══════════════════════════════════════════════════════════════# ONTOLOGY DESIGN
+# ═══════════════════════════════════════════════════════════════
+# ONTOLOGY DESIGN
 # ═══════════════════════════════════════════════════════════════
 ONTOLOGY = {
     "name": "Fungal Digital Cell Ontology",
@@ -86,7 +87,8 @@ ONTOLOGY = {
         },
         "EC_Number": {
             "description": "Enzyme Commission classification",
-            "properties": ["ec_number", "name", "description", "class_name"],            "id_prefix": "EC"
+            "properties": ["ec_number", "name", "description", "class_name"],
+            "id_prefix": "EC"
         },
         "GO_Term": {
             "description": "Gene Ontology term",
@@ -130,7 +132,8 @@ ONTOLOGY = {
         },
         "Compound_Class": {
             "description": "Terpene scaffold classification",
-            "properties": ["class_name", "carbon_count", "ring_count", "parent_scaffold"],            "id_prefix": "CCLASS"
+            "properties": ["class_name", "carbon_count", "ring_count", "parent_scaffold"],
+            "id_prefix": "CCLASS"
         },
         "Organism": {
             "description": "Source organism for a protein",
@@ -174,7 +177,8 @@ ONTOLOGY = {
         "INTERACTS_WITH": {"from": "Protein", "to": "Protein", "description": "Protein-protein interaction"},
         "REGULATES": {"from": "Protein", "to": "Gene", "description": "Transcription factor target"},
         "HAS_PHENOTYPE": {"from": "Gene", "to": "Phenotype", "description": "Gene knockout phenotype"},
-        "HAS_FUNCTION": {"from": "Domain", "to": "GO_Term", "description": "Domain molecular function"},        "IN_PATHWAY": {"from": "Reaction", "to": "Pathway", "description": "Reaction in pathway"},
+        "HAS_FUNCTION": {"from": "Domain", "to": "GO_Term", "description": "Domain molecular function"},
+        "IN_PATHWAY": {"from": "Reaction", "to": "Pathway", "description": "Reaction in pathway"},
         "TAXONOMY_OF": {"from": "Taxonomy", "to": "Species", "description": "Taxonomy links to species"},
         "HAS_MECHANISM_STEP": {"from": "Mechanism", "to": "Mechanism", "description": "Next cascade step"},
         "REFERENCES": {"from": "Publication", "to": "Publication", "description": "Citation reference"},
@@ -218,7 +222,8 @@ class KnowledgeGraph:
         c.execute("CREATE INDEX IF NOT EXISTS idx_nodes_type ON nodes(node_type)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_nodes_species ON nodes(species)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_edges_src ON relationships(source_id)")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_edges_tgt ON relationships(target_id)")        c.execute("CREATE INDEX IF NOT EXISTS idx_edges_type ON relationships(rel_type)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_edges_tgt ON relationships(target_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_edges_type ON relationships(rel_type)")
         self.conn.commit()
 
     def add_node(self, node_id, node_type, label, properties=None, species="Fungi"):
@@ -262,7 +267,8 @@ class KnowledgeGraph:
             return self.get_node_count()
         elif "count" in q and "rel" in q:
             return self.get_rel_count()
-        elif "stats" in q:            return self.get_stats()
+        elif "stats" in q:
+            return self.get_stats()
         elif "protein" in q and "product" in q:
             # Find proteins and their products
             return self.conn.execute("""
@@ -294,26 +300,38 @@ class KGPopulator:
     def populate_taxonomy(self):
         """Populate fungal taxonomic hierarchy"""
         print("Populating fungal taxonomy...")
+        # NCBI taxid corrections (the previous revision shifted every rank):
+        #   4890 = Saccharomycotina (subphylum), NOT phylum Ascomycota
+        #   4891 = Saccharomycetes (class)
+        #   4892 = Saccharomycetales (order)
+        #   4893 = Saccharomycetaceae (family)
+        # The phylum-level Ascomycota node carries no numeric taxid here:
+        # the id previously used (4890) belongs to Saccharomycotina, and no
+        # verified replacement taxid is available offline.
+        # TAX_4894 was previously mislabelled "Family Saccharomycetaceae"
+        # (that role belongs to 4893); the unknown id is no longer asserted.
         fungal_taxa = [
             ("TAX_4751", "Kingdom", "Fungi"),
-            ("TAX_4890", "Phylum", "Ascomycota"),
+            ("TAX_Ascomycota", "Phylum", "Ascomycota"),
             ("TAX_5204", "Phylum", "Basidiomycota"),
-            ("TAX_4891", "Subphylum", "Saccharomycotina"),
+            ("TAX_4890", "Subphylum", "Saccharomycotina"),
             ("TAX_147538", "Subphylum", "Agaricomycotina"),
-            ("TAX_4892", "Class", "Saccharomycetes"),
+            ("TAX_4891", "Class", "Saccharomycetes"),
             ("TAX_147539", "Class", "Agaricomycetes"),
-            ("TAX_4893", "Order", "Saccharomycetales"),
-            ("TAX_4894", "Family", "Saccharomycetaceae"),
+            ("TAX_4892", "Order", "Saccharomycetales"),
+            ("TAX_4893", "Family", "Saccharomycetaceae"),
             ("TAX_4930", "Genus", "Saccharomyces"),
             ("TAX_4932", "Species", "Saccharomyces cerevisiae"),
-            ("TAX_4895", "Family", "Dipodascaceae"),            ("TAX_27318", "Genus", "Yarrowia"),
+            ("TAX_4895", "Family", "Dipodascaceae"),
+            ("TAX_27318", "Genus", "Yarrowia"),
             ("TAX_4952", "Species", "Yarrowia lipolytica"),
             ("TAX_4896", "Genus", "Kluyveromyces"),
             ("TAX_4911", "Species", "Kluyveromyces marxianus"),
             ("TAX_5480", "Family", "Trichocomaceae"),
             ("TAX_5079", "Genus", "Penicillium"),
             ("TAX_5062", "Genus", "Aspergillus"),
-            ("TAX_5055", "Species", "Aspergillus nidulans"),
+            # A. nidulans taxid unified with build_dev_kg.py: 162425
+            ("TAX_162425", "Species", "Aspergillus nidulans"),
             ("TAX_5334", "Species", "Schizophyllum commune"),
             ("TAX_5346", "Species", "Coprinopsis cinerea"),
         ]
@@ -323,10 +341,11 @@ class KGPopulator:
 
         # Parent relationships
         parent_map = {
-            "TAX_4890": "TAX_4751", "TAX_5204": "TAX_4751",
+            "TAX_Ascomycota": "TAX_4751", "TAX_5204": "TAX_4751",
+            "TAX_4890": "TAX_Ascomycota",
             "TAX_4891": "TAX_4890", "TAX_4892": "TAX_4891",
-            "TAX_4893": "TAX_4892", "TAX_4894": "TAX_4893",
-            "TAX_4930": "TAX_4894", "TAX_4932": "TAX_4930",
+            "TAX_4893": "TAX_4892",
+            "TAX_4930": "TAX_4893", "TAX_4932": "TAX_4930",
         }
         for child, parent in parent_map.items():
             self.kg.add_relationship(child, parent, "PARENT_TAXON")
@@ -351,6 +370,7 @@ class KGPopulator:
                 self.kg.add_node(prot_id, "Protein", name or uniprot_id,
                                  {"uniprot_id": uniprot_id, "sequence_source": source})
                 self.counters["Protein"] += 1
+
                 # Product node
                 if product:
                     prod_id = f"PROD_{hashlib.md5(product.encode()).hexdigest()[:12]}"
@@ -376,9 +396,15 @@ class KGPopulator:
         self.kg.commit()
         print(f"  Added {self.counters['Protein']} proteins, {self.counters['Product']} products")
 
-    def populate_from_pfam(self):
-        """Populate Pfam domain annotations"""
-        print("\nPopulating Pfam domains...")
+    def populate_from_curated_pfam_dict(self):
+        """Populate domain nodes from a small hand-curated Pfam dictionary.
+
+        This is NOT a live Pfam/InterPro query and not a Pfam-A scan: the six
+        domain entries below are hardcoded from literature knowledge. The
+        method is named accordingly so downstream users do not mistake it for
+        a database-backed annotation step.
+        """
+        print("\nPopulating Pfam domains (curated dictionary, not a live Pfam query)...")
         pfam_data = {
             "PF01397": {"name": "Terpene_synth_N", "desc": "Terpene synthase N-terminal domain"},
             "PF03936": {"name": "Terpene_synth_C", "desc": "Terpene synthase metal-binding domain"},
@@ -394,7 +420,8 @@ class KGPopulator:
             self.counters["Domain"] += 1
 
             go_term = None
-            if pfam_id == "PF01397": go_term = "GO:0010333"            elif pfam_id == "PF03936": go_term = "GO:0016829"
+            if pfam_id == "PF01397": go_term = "GO:0010333"
+            elif pfam_id == "PF03936": go_term = "GO:0016829"
             elif pfam_id == "PF13243": go_term = "GO:0016866"
             if go_term:
                 self.kg.add_node(f"GO_{go_term}", "GO_Term", go_term.split(":")[1],
@@ -438,7 +465,8 @@ class KGPopulator:
                     # Substrate
                     if sub_name:
                         sub_id = f"SUB_{hashlib.md5(sub_name.encode()).hexdigest()[:12]}"
-                        self.kg.add_node(sub_id, "Substrate", sub_name)                        self.kg.add_relationship(prot_id, sub_id, "CONSUMES")
+                        self.kg.add_node(sub_id, "Substrate", sub_name)
+                        self.kg.add_relationship(prot_id, sub_id, "CONSUMES")
                         self.counters["Substrate"] += 1
                         self.counters["CONSUMES"] += 1
 
@@ -482,6 +510,7 @@ class KGPopulator:
             if parent:
                 self.kg.add_relationship(cid, parent, "IS_A")
                 self.counters["IS_A"] += 1
+
     def run_all(self):
         """Run full population pipeline"""
         print("=" * 60)
@@ -491,7 +520,7 @@ class KGPopulator:
 
         self.populate_taxonomy()
         self.populate_from_master_dataset()
-        self.populate_from_pfam()
+        self.populate_from_curated_pfam_dict()
         self.populate_from_marts_db()
         self.populate_terpene_pathways()
         self.populate_compound_classification()
@@ -526,7 +555,8 @@ class AIQueryInterface:
 
         # Pattern: "how many proteins"  "what products does X make"
         if "how many" in q and "protein" in q:
-            n = c.execute("SELECT COUNT(*) FROM nodes WHERE node_type='Protein'").fetchone()[0]            return f"The knowledge graph contains {n:,} annotated fungal proteins."
+            n = c.execute("SELECT COUNT(*) FROM nodes WHERE node_type='Protein'").fetchone()[0]
+            return f"The knowledge graph contains {n:,} annotated fungal proteins."
 
         elif "how many" in q and "node" in q:
             stats = self.kg.get_stats()
@@ -570,7 +600,8 @@ class AIQueryInterface:
                 result += f"  - {name}: {cnt} proteins\n"
             return result
 
-        elif "pathway" in q:            rows = c.execute("SELECT label FROM nodes WHERE node_type='Pathway'").fetchall()
+        elif "pathway" in q:
+            rows = c.execute("SELECT label FROM nodes WHERE node_type='Pathway'").fetchall()
             result = "Terpene biosynthesis pathways:\n"
             for (name,) in rows:
                 result += f"  - {name}\n"
@@ -614,7 +645,8 @@ if __name__ == '__main__':
     stats = pop.run_all()
 
     # Save ontology design
-    with open(f"{DC_DIR}/ontology.json", 'w') as f:        json.dump(ONTOLOGY, f, indent=2, ensure_ascii=False)
+    with open(f"{DC_DIR}/ontology.json", 'w') as f:
+        json.dump(ONTOLOGY, f, indent=2, ensure_ascii=False)
 
     print(f"\n✅ Fungal Digital Cell ready!")
     print(f"   KG Database: {kg.db_path}")

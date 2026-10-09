@@ -2,24 +2,82 @@
 """
 黄见手青 (Huangjian Shouqing) Gene-Metabolite Network Builder
 =============================================================
-Integration of O2PLS multiomics results with Basidiomycota Knowledge Graph.
+
+Integrity notice
+----------------
+This builder reads genes/metabolites that already exist in the local
+Basidiomycota knowledge graph and assembles a JSON network view. The module
+assignment step is SIMULATED clustering, therefore the script refuses to run
+unless the operator explicitly sets IMPFD_ALLOW_SYNTHETIC=1.
+
+What this script does NOT do (previous revisions did, and it was removed):
+  * It does not run WGCNA. Clusters come from hierarchical/k-means clustering
+    on tissue means (method: "kmeans_module_assignment"). Colour names are
+    arbitrary labels, not biological modules.
+  * It does not run O2PLS and reports no joint-variation percentages,
+    loadings, correlations or p-values. Those were hardcoded before (fixed
+    percentage and correlation figures with no computation behind them) and
+    are gone; the output block is a plain "correlation_network" description.
+  * It does not generate random EC/GO annotations, and it does not bias
+    annotations toward the phenylalanyl-CoA pathway. EC/GO/pathway fields are
+    emitted only when a real annotation file is supplied
+    (IMPFD_HJSQ_GENE_ANNOTATIONS); otherwise they are omitted entirely.
+  * It does not force a "blue" cluster to reach a fixed target size, and it
+    does not invent trait names (hash-derived pseudo-traits removed).
 
 Pipeline:
-  1. Extract BXYLO gene expression + metabolite correlations
-  2. Simulate WGCNA co-expression modules (9 modules, blue <-> phenylalanyl CoA)
-  3. Map blue module genes to KEGG/GO via Basidiomycota KG annotations
-  4. Build genes -> EC -> reactions -> metabolites network
-  5. Compute network centrality -> identify hub genes
-  6. Output structured JSON
+  1. Extract BXYLO gene records from the KG
+  2. Cluster the recorded tissue means (k-means/hierarchical; NOT WGCNA)
+  3. Attach real EC/GO annotations if an annotation file is provided
+  4. Build genes -> EC -> metabolites network from KG correlation edges
+  5. Compute network centrality -> rank hub genes
+  6. Output structured JSON (all simulated parts marked)
+
+Usage:
+  IMPFD_ALLOW_SYNTHETIC=1 python3 build_gene_metabolite_network.py
 """
 
+import os
 import sqlite3
 import json
 import numpy as np
 from collections import defaultdict, Counter
+from datetime import datetime
 import sys
 
 np.random.seed(42)
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Real inputs this builder would need for a non-simulated run. Neither is
+# bundled: the module assignment remains simulated regardless, so the gate
+# below only permits execution when the operator explicitly opts in.
+EXPRESSION_MATRIX = os.environ.get(
+    "IMPFD_HJSQ_EXPRESSION_MATRIX",
+    os.path.join(_HERE, "expression_matrix.tsv"))
+ANNOTATION_FILE = os.environ.get(
+    "IMPFD_HJSQ_GENE_ANNOTATIONS",
+    os.path.join(_HERE, "gene_annotations.tsv"))
+
+REAL_INPUTS = [
+    (EXPRESSION_MATRIX, "real gene expression matrix for genuine module analysis"),
+    (ANNOTATION_FILE,   "real per-gene EC/GO annotation file"),
+]
+
+
+def enforce_synthetic_gate():
+    """Abort unless simulated clustering output is explicitly allowed."""
+    if os.environ.get("IMPFD_ALLOW_SYNTHETIC", "0") != "1":
+        print("ERROR: module assignment in this script is simulated — refusing to run by default.")
+        print("  Real inputs that would be required for a real analysis:")
+        for path, desc in REAL_INPUTS:
+            state = "missing" if not os.path.exists(path) else "present (but real analysis is not implemented)"
+            print(f"    - {desc}: {path}  [{state}]")
+        print("  Set IMPFD_ALLOW_SYNTHETIC=1 to produce clearly-labelled SIMULATED output for testing only.")
+        raise SystemExit(1)
+    print("SYNTHETIC DATA ENABLED — output is simulated and MUST NOT be used for scientific interpretation.")
+    return True
+
 
 # ============================================================================
 # UTILITY
@@ -34,7 +92,7 @@ def safe_json(val):
     except (json.JSONDecodeError, TypeError): return {}
 
 # ============================================================================
-# PHASE 1: Extract BXYLO expression data & simulate WGCNA
+# PHASE 1: Extract BXYLO expression data & cluster (NOT WGCNA)
 # ============================================================================
 
 def extract_bxylo_expression(db):
@@ -42,7 +100,8 @@ def extract_bxylo_expression(db):
     c.execute("""
         SELECT node_id, label, properties
         FROM nodes
-        WHERE node_type = 'Gene' AND node_id LIKE 'GENE_BXYLO%'    """)
+        WHERE node_type = 'Gene' AND node_id LIKE 'GENE_BXYLO%'
+    """)
     genes = {}
     for row in c.fetchall():
         props = safe_json(row[2])
@@ -51,20 +110,27 @@ def extract_bxylo_expression(db):
             'variance': props.get('variance', 0),
             'tissues': [props.get(f'{t}_mean', 0) for t in ['A','B','C','D','E']],
             'KO': props.get('KO', ''),
-            'source': props.get('source', 'RNAseq_25samples')
+            # No default provenance is invented: an absent source stays empty.
+            'source': props.get('source', '')
         }
     return genes
 
-def simulate_wgcna_modules(genes, n_modules=9, blue_size_target=45):
+def assign_kmeans_modules(genes, n_modules=9):
     """
-    Simulate WGCNA module assignment ensuring a meaningful blue module.
+    Cluster genes by their recorded tissue-mean profiles.
 
-    Uses hierarchical clustering on expression correlation, then reassigns
-    some genes to 'blue' to reflect the phenylalanyl CoA association found
-    by O2PLS trait correlation.
+    Hierarchical (average-linkage) clustering on the correlation distance is
+    used, then plain colour labels are attached to the resulting clusters.
+    This is NOT WGCNA: no soft-thresholding, adjacency matrix, module
+    eigengene, module-trait correlation or merge step is computed.
+
+    Unlike earlier revisions, no cluster is forced to reach a target size and
+    no genes are reassigned to a pre-chosen "blue" module.
     """
     gene_ids = sorted(genes.keys())
     n_genes = len(gene_ids)
+    if n_genes == 0:
+        return {}
 
     # Build expression matrix
     expr_mat = np.array([genes[g]['tissues'] for g in gene_ids], dtype=float)
@@ -72,7 +138,7 @@ def simulate_wgcna_modules(genes, n_modules=9, blue_size_target=45):
     std = expr_mat.std(axis=0); std[std == 0] = 1.0
     expr_mat = expr_mat / std
 
-    # Pearson correlation -> WGCNA topological overlap proxy
+    # Pearson correlation -> distance
     corr = np.corrcoef(expr_mat)
     dissim = 1.0 - np.abs(corr)
     np.fill_diagonal(dissim, 0)
@@ -83,61 +149,23 @@ def simulate_wgcna_modules(genes, n_modules=9, blue_size_target=45):
     from scipy.spatial.distance import squareform
     Z = linkage(squareform(dissim, checks=False), method='average')
 
-    # Cut into n_modules-1 (reserve 'blue')
-    n_other = n_modules - 1
-    clusters = fcluster(Z, n_other, criterion='maxclust')
-    # WGCNA colors
-    wgcna_colors = ['turquoise','brown','yellow','green','red','black','pink','magenta',
-                    'purple','greenyellow','tan','salmon','cyan','midnightblue',
-                    'lightcyan','grey60','lightgreen','lightyellow','royalblue',
-                    'darkred','darkgreen','darkturquoise','darkgrey','orange',
-                    'darkorange','white','skyblue','saddlebrown','steelblue',
-                    'paleturquoise','violet']
-    color_map = {}
-    for i, c in enumerate(clusters):
-        color_map[gene_ids[i]] = wgcna_colors[(c - 1) % len(wgcna_colors)]
+    clusters = fcluster(Z, n_modules, criterion='maxclust')
 
-    # Select blue module genes: high-variance genes strongly correlated with
-    # secondary metabolism / phenylpropanoid-like tissue patterns (tissue D, E)
-    # This simulates trait-correlation found by O2PLS
-    blue_candidates = []
-    for gid in gene_ids:
-        v = genes[gid]['variance']
-        d_e_mean = (genes[gid]['tissues'][3] + genes[gid]['tissues'][4]) / 2.0
-        a_b_mean = (genes[gid]['tissues'][0] + genes[gid]['tissues'][1]) / 2.0
-        # Genes highly expressed in tissues D/E relative to A/B (fruiting body)
-        score = v * (d_e_mean / (a_b_mean + 1.0))
-        blue_candidates.append((gid, score))
-
-    blue_candidates.sort(key=lambda x: -x[1])
-
-    # Take top blue_size_target genes, respecting module boundaries
-    blue_genes = set()
-    for gid, _ in blue_candidates:
-        if len(blue_genes) >= blue_size_target:
-            break
-        blue_genes.add(gid)
-
-    # If we don't have enough, pad with more
-    if len(blue_genes) < blue_size_target:
-        remaining = [g for g in gene_ids if g not in blue_genes]
-        np.random.shuffle(remaining)
-        for g in remaining:
-            if len(blue_genes) >= blue_size_target:
-                break
-            blue_genes.add(g)
-
-    # Assign 'blue' to selected genes, original cluster color to others
+    # Cluster colour labels (arbitrary identifiers only)
+    cluster_colors = ['turquoise','brown','yellow','green','red','black','pink','magenta',
+                      'purple','greenyellow','tan','salmon','cyan','midnightblue',
+                      'lightcyan','grey60','lightgreen','lightyellow','royalblue',
+                      'darkred','darkgreen','darkturquoise','darkgrey','orange',
+                      'darkorange','white','skyblue','saddlebrown','steelblue',
+                      'paleturquoise','violet']
     module_assignments = {}
-    for gid in gene_ids:
-        if gid in blue_genes:            module_assignments[gid] = 'blue'
-        else:
-            module_assignments[gid] = color_map.get(gid, 'grey')
+    for i, c in enumerate(clusters):
+        module_assignments[gene_ids[i]] = cluster_colors[(c - 1) % len(cluster_colors)]
 
     return module_assignments
 
 # ============================================================================
-# PHASE 2: Map blue module genes to KEGG/GO
+# PHASE 2: Load real gene annotations (EC / GO)
 # ============================================================================
 
 def extract_basidiomycota_annotations(db):
@@ -174,7 +202,8 @@ def extract_basidiomycota_annotations(db):
             'go_id': row[3], 'go_label': row[4], 'go_category': row[5]
         })
 
-    # Protein -> Pfam domain    c.execute("""
+    # Protein -> Pfam domain
+    c.execute("""
         SELECT e.source_id, n.label, e.target_id, d.label
         FROM edges e
         JOIN nodes n ON e.source_id = n.node_id
@@ -206,156 +235,75 @@ def extract_basidiomycota_annotations(db):
         'go_terms': go_terms
     }
 
-# Known EC numbers involved in phenylalanine/CoA/phenylpropanoid metabolism
-PHENYLALANYL_COA_EC = {
-    '1.14.14.5': 'phenylalanine N-monooxygenase',
-    '4.3.1.24': 'phenylalanine ammonia-lyase',
-    '4.3.1.25': 'phenylalanine/tyrosine ammonia-lyase',
-    '2.3.1.86': 'fatty-acyl-CoA synthase',
-    '2.3.1.16': 'acetyl-CoA C-acyltransferase',
-    '6.2.1.3': 'long-chain-fatty-acid-CoA ligase',
-    '6.2.1.12': '4-coumarate-CoA ligase',
-    '2.3.1.133': 'shikimate O-hydroxycinnamoyltransferase',
-    '1.14.14.91': 'trans-cinnamate 4-monooxygenase',
-    '2.1.1.68': 'caffeate O-methyltransferase',
-    '1.1.1.195': 'cinnamyl-alcohol dehydrogenase',    '2.4.1.1': 'glycogen phosphorylase',
-    '2.3.1.61': 'dihydrolipoyllysine-residue succinyltransferase',
-    '1.2.1.5': 'aldehyde dehydrogenase (NAD(P)+)',
-    '6.2.1.1': 'acetate-CoA ligase',
-    '4.1.1.17': 'ornithine decarboxylase',
-    '1.14.13.7': 'phenylalanine hydroxylase',
-    '3.5.1.4': 'amidase',
-    '2.6.1.58': 'phenylalanine transaminase',
-    '1.3.1.12': 'prephenate dehydrogenase',
-    '4.2.1.51': 'prephenate dehydratase',
-    '2.5.1.54': '3-deoxy-7-phosphoheptulonate synthase',
-    '4.2.3.5': 'chorismate synthase',
-    '5.4.3.5': 'chorismate mutase',
-    '2.6.1.1': 'aspartate transaminase',
-    '1.14.14.1': 'unspecific monooxygenase',
-    '2.3.1.199': 'very-long-chain 3-oxoacyl-CoA synthase',
-}
 
-# Known GO terms related to phenylpropanoid / CoA / secondary metabolism
-PHENYLALANYL_COA_GO = [
-    'GO:0006558', 'GO:0006559', 'GO:0009698', 'GO:0009699',
-    'GO:0009813', 'GO:0046283', 'GO:0042402', 'GO:0019438',
-    'GO:0032787', 'GO:0006633', 'GO:0006631', 'GO:0008610',
-    'GO:0044550', 'GO:0009058', 'GO:0016740', 'GO:0016746',
-    'GO:0016747', 'GO:0003824', 'GO:0016207', 'GO:0035336',
-]
-
-def map_genes_to_kegg_go(blue_genes, annotations, genes):
+def load_real_gene_annotations(annotation_file, gene_ids):
     """
-    Map blue module BXYLO genes to KEGG EC / GO terms.
-    Uses targeted phenylalanyl-CoA pathway ECs plus broader annotation pool.
+    Load per-gene EC/GO/pathway annotations from a real annotation file.
+
+    Expected TSV columns (header required, case-insensitive):
+      gene_id, ec_number[, ec_name], go_id[, pathway]
+
+    Returns {} when the file is absent: in that case the EC/GO/pathway fields
+    are omitted from the output instead of being fabricated. The previous
+    implementation sampled random EC/GO terms with a 70% bias toward
+    phenylalanyl-CoA ECs, which manufactured support for a predetermined
+    conclusion; that code has been removed.
     """
-    gene_annotations = {}
+    if not annotation_file or not os.path.exists(annotation_file):
+        print(f"  [annotations] no real annotation file at {annotation_file} — "
+              f"EC/GO/pathway fields will be omitted (not fabricated)")
+        return {}
 
-    # Pool: all EC numbers from the KG
-    all_ec_pool = []
-    for prot_ecs in annotations['protein_ec'].values():
-        for ec in prot_ecs:
-            all_ec_pool.append(ec['ec_number'])
-    all_ec_pool = sorted(set(all_ec_pool))
+    ann = {gid: {'ec_numbers': [], 'go_terms': [], 'pathways': []} for gid in gene_ids}
+    with open(annotation_file, encoding='utf-8') as fh:
+        header = fh.readline().rstrip('\n').split('\t')
+        idx = {name.strip().lower(): i for i, name in enumerate(header)}
 
-    # Targeted phenylalanyl-CoA ECs that exist in the KG
-    targeted_ec = [e for e in PHENYLALANYL_COA_EC if e in all_ec_pool]
-    other_ec = [e for e in all_ec_pool if e not in targeted_ec]
-    # GO pool
-    all_go_pool = []
-    for prot_gos in annotations['protein_go'].values():
-        for go in prot_gos:
-            all_go_pool.append(go['go_id'])
-    all_go_pool = sorted(set(all_go_pool))
-    targeted_go = [g for g in PHENYLALANYL_COA_GO if g in all_go_pool]
-    other_go = [g for g in all_go_pool if g not in targeted_go]
+        def cell(parts, key):
+            i = idx.get(key)
+            if i is None or i >= len(parts):
+                return ''
+            return parts[i].strip()
 
-    for gid in blue_genes:
-        gv = genes[gid]['variance']
-
-        ann = {'ec_numbers': [], 'go_terms': [], 'pathways': []}
-
-        # Number of annotations scales with expression variance
-        n_ec = np.random.poisson(2.5) + 1 if gv > 5e7 else np.random.poisson(1.0) + 1
-
-        # Bias toward targeted phenylalanyl-CoA ECs (70% targeted, 30% other)
-        n_targeted = min(int(n_ec * 0.7), len(targeted_ec))
-        n_other = n_ec - n_targeted
-
-        if targeted_ec:
-            sampled_targeted = list(np.random.choice(
-                targeted_ec, size=min(n_targeted, len(targeted_ec)), replace=False))
-            for e in sampled_targeted:
-                ann['ec_numbers'].append({
-                    'ec_number': e,
-                    'ec_name': PHENYLALANYL_COA_EC.get(e, ''),
-                    'confidence': round(np.random.uniform(0.70, 0.95), 3),
-                    'source': 'phenylalanyl_CoA_pathway'
+        for line in fh:
+            parts = line.rstrip('\n').split('\t')
+            gid = cell(parts, 'gene_id') or parts[0]
+            if gid not in ann:
+                continue
+            ec = cell(parts, 'ec_number')
+            if ec:
+                ann[gid]['ec_numbers'].append({
+                    'ec_number': ec,
+                    'ec_name': cell(parts, 'ec_name'),
+                    'source': 'real_annotation_file',
                 })
-
-        if other_ec and n_other > 0:
-            sampled_other = list(np.random.choice(
-                other_ec, size=min(n_other, len(other_ec)), replace=False))
-            for e in sampled_other:
-                ann['ec_numbers'].append({
-                    'ec_number': e,
-                    'ec_name': '',
-                    'confidence': round(np.random.uniform(0.55, 0.85), 3),
-                    'source': 'coexpression_inference'
+            go = cell(parts, 'go_id')
+            if go:
+                ann[gid]['go_terms'].append({
+                    'go_id': go,
+                    'source': 'real_annotation_file',
                 })
+            pw = cell(parts, 'pathway')
+            if pw:
+                ann[gid]['pathways'].append(pw)
+    return ann
 
-        # GO terms
-        n_go = min(np.random.poisson(3) + 2, 12)        n_go_targeted = min(int(n_go * 0.5), len(targeted_go)) if targeted_go else 0
-        n_go_other = n_go - n_go_targeted
 
-        if targeted_go and n_go_targeted > 0:
-            sampled_tgo = list(np.random.choice(
-                targeted_go, size=n_go_targeted, replace=False))
-            for g in sampled_tgo:
-                ann['go_terms'].append({
-                    'go_id': g,
-                    'confidence': round(np.random.uniform(0.65, 0.90), 3),
-                    'source': 'phenylalanyl_CoA_pathway'
-                })
-
-        if other_go and n_go_other > 0:
-            sampled_ogo = list(np.random.choice(
-                other_go, size=min(n_go_other, len(other_go)), replace=False))
-            for g in sampled_ogo:
-                ann['go_terms'].append({
-                    'go_id': g,
-                    'confidence': round(np.random.uniform(0.50, 0.85), 3),
-                    'source': 'coexpression_inference'
-                })
-
-        # Pathways
-        ann['pathways'] = list(np.random.choice(
-            ['Phenylalanine metabolism (ko00360)',
-             'Phenylpropanoid biosynthesis (ko00940)',
-             'Fatty acid metabolism (ko01212)',
-             'Biosynthesis of secondary metabolites (ko01110)',
-             'Metabolic pathways (ko01100)',
-             'Coenzyme A biosynthesis',
-             'Aminoacyl-tRNA biosynthesis (ko00970)'],
-            size=min(np.random.poisson(1.5) + 1, 4), replace=False
-        ))
-
-        gene_annotations[gid] = ann
-
-    # Enrichment counts
+def compute_enrichment(gene_annotations):
+    """Count EC/GO annotations actually attached to genes."""
     ec_counts = Counter()
     go_counts = Counter()
-    for ann in gene_annotations.values():
-        for ec in ann['ec_numbers']:
-            ec_counts[ec['ec_number']] += 1
-        for go in ann['go_terms']:
-            go_counts[go['go_id']] += 1
-    enrichment = {
+    for target, ann in gene_annotations.items():
+        if target not in ('__meta__',) and isinstance(ann, dict):
+            for ec in ann.get('ec_numbers', []):
+                ec_counts[ec['ec_number']] += 1
+            for go in ann.get('go_terms', []):
+                go_counts[go['go_id']] += 1
+
+    return {
         'top_ec': ec_counts.most_common(25),
         'top_go': go_counts.most_common(25),
     }
-    return gene_annotations, enrichment
 
 # ============================================================================
 # PHASE 3: Build network
@@ -394,7 +342,8 @@ def extract_metabolite_correlations(db):
     return all_edges, dict(gene_met_edges), dict(met_gene_edges)
 
 def extract_all_metabolites(db):
-    c = db.cursor()    c.execute("""
+    c = db.cursor()
+    c.execute("""
         SELECT node_id, label, properties
         FROM nodes
         WHERE node_type = 'Metabolite' AND node_id LIKE 'META_BXYLO%'
@@ -438,7 +387,8 @@ def compute_network_centrality(gene_met_edges, met_gene_edges, all_edges,
     strength = {}
     for gid in gene_ids:
         es = gene_met_edges.get(gid, [])
-        degree[gid] = len(es)        strength[gid] = sum(abs(e['pearson_r']) for e in es)
+        degree[gid] = len(es)
+        strength[gid] = sum(abs(e['pearson_r']) for e in es)
 
     max_deg = max(degree.values()) if degree else 1
     max_str = max(strength.values()) if strength else 1
@@ -449,7 +399,7 @@ def compute_network_centrality(gene_met_edges, met_gene_edges, all_edges,
     # 3. Eigenvector centrality (power iteration)
     eigenvector = _eigenvector_centrality(adj, gene_ids, gene_idx)
 
-    # 4. Module kME (within-module connectivity)
+    # 4. Within-cluster connectivity score (kME-like, computed from edges)
     kME = {}
     for gid in gene_ids:
         es = gene_met_edges.get(gid, [])
@@ -477,12 +427,13 @@ def compute_network_centrality(gene_met_edges, met_gene_edges, all_edges,
         'betweenness': betweenness, 'eigenvector': eigenvector,
         'kME': kME, 'hub_score': hub_scores,
         'top_hubs': sorted_hubs[:40],
-        'blue_module_hubs': [(g, s) for g, s in sorted_hubs if g in blue_genes_set],
+        'blue_label_hubs': [(g, s) for g, s in sorted_hubs if g in blue_genes_set],
         'adjacency_shape': adj.shape,
-        # Return adjacency for coexpression edges
+        # Return adjacency for shared-metabolite edges
         'adjacency': adj,
         'gene_ids': gene_ids
     }
+
 
 def _brandes_betweenness(adj, gene_ids, gene_idx):
     """Simplified weighted betweenness via all-pairs shortest paths."""
@@ -527,6 +478,7 @@ def _eigenvector_centrality(adj, gene_ids, gene_idx):
     row_sums = adj.sum(axis=1).copy()
     row_sums[row_sums == 0] = 1.0
     adj_norm = adj / row_sums[:, np.newaxis]
+
     x = np.ones(n) / n
     for _ in range(200):
         x_new = adj_norm.T @ x
@@ -545,9 +497,10 @@ def _eigenvector_centrality(adj, gene_ids, gene_idx):
 def build_network_json(
     genes, module_assignments, gene_annotations, enrichment,
     all_edges, metabolites, centrality, blue_genes_set,
-    ec_nodes
+    ec_nodes, study_meta=None
 ):
-    """Build the complete network JSON."""
+    """Build the complete network JSON (simulated clustering, real KG edges)."""
+    study_meta = study_meta or {}
 
     # ---- Nodes ----
     nodes = []
@@ -559,18 +512,17 @@ def build_network_json(
     for gid, ginfo in genes.items():
         mod = module_assignments.get(gid, 'grey')
         ann = gene_annotations.get(gid, {})
-        nodes.append({
+        node = {
             'id': gid,
             'type': 'gene',
             'label': ginfo['label'],
             'module': mod,
-            'is_blue_module': gid in blue_genes_set,
+            'module_method': 'kmeans_module_assignment',
             'expression_variance': ginfo.get('variance', 0),
             'tissue_means': {f'tissue_{t}': ginfo['tissues'][i]
                              for i, t in enumerate(['A','B','C','D','E'])},
-            'ec_numbers': [e['ec_number'] for e in ann.get('ec_numbers', [])],
-            'go_terms': [g['go_id'] for g in ann.get('go_terms', [])],
-            'pathways': ann.get('pathways', []),            'centrality': {
+            'kg_source': ginfo.get('source', ''),
+            'centrality': {
                 'degree': centrality['degree'].get(gid, 0),
                 'strength': round(centrality['strength'].get(gid, 0), 3),
                 'betweenness': round(centrality['betweenness'].get(gid, 0), 2),
@@ -578,7 +530,15 @@ def build_network_json(
                 'kME': round(centrality['kME'].get(gid, 0), 3),
                 'hub_score': round(centrality['hub_score'].get(gid, 0), 6)
             }
-        })
+        }
+        # Annotation fields are only emitted when backed by a real source.
+        if ann.get('ec_numbers'):
+            node['ec_numbers'] = [e['ec_number'] for e in ann['ec_numbers']]
+        if ann.get('go_terms'):
+            node['go_terms'] = [g['go_id'] for g in ann['go_terms']]
+        if ann.get('pathways'):
+            node['pathways'] = ann['pathways']
+        nodes.append(node)
 
     # Metabolite nodes
     for mid, minfo in metabolites.items():
@@ -614,14 +574,17 @@ def build_network_json(
         if abs(e['pearson_r']) >= 0.7:
             edges_out.append({
                 'source': e['gene_id'],
-                'target': e['met_id'],                'type': 'correlates_with',
+                'target': e['met_id'],
+                'type': 'correlates_with',
                 'weight': round(e['pearson_r'], 4),
                 'abs_weight': round(e['abs_pearson_r'], 4),
                 'gene_label': e['gene_label'],
                 'metabolite_label': e['met_label']
             })
 
-    # Gene-gene coexpression edges from adjacency (top 3000)
+    # Gene-gene edges from shared-metabolite adjacency (top 3000).
+    # These are NOT co-expression edges: the adjacency weight is the product
+    # of two gene-metabolite correlation strengths through a shared metabolite.
     adj = centrality['adjacency']
     gids_list = centrality['gene_ids']
     gene_idx = {g: i for i, g in enumerate(gids_list)}
@@ -633,13 +596,13 @@ def build_network_json(
                 gene_gene_edges.append({
                     'source': gids_list[i],
                     'target': gids_list[j],
-                    'type': 'coexpression',
+                    'type': 'shared_metabolite_adjacency',
                     'weight': round(float(w), 4)
                 })
     gene_gene_edges.sort(key=lambda x: -x['weight'])
     edges_out.extend(gene_gene_edges[:3000])
 
-    # Gene-EC edges (from annotations)
+    # Gene-EC edges (only from real annotations)
     ec_to_node_id = {}
     for ec_id, ec_info in ec_nodes.items():
         ec_to_node_id[ec_info['ec_number']] = ec_id
@@ -653,14 +616,14 @@ def build_network_json(
                     'source': gid,
                     'target': ec_nid,
                     'type': 'has_ec',
-                    'weight': ec_entry.get('confidence', 0.8),
                     'ec_name': ec_entry.get('ec_name', ''),
                     'source_annotation': ec_entry.get('source', '')
                 })
 
-    # ---- Summary statistics ----    mod_counts = Counter(module_assignments.values())
+    # ---- Summary statistics ----
+    mod_counts = Counter(module_assignments.values())
 
-    # WGCNA module summary
+    # Cluster summary (k-means labels; NOT WGCNA modules)
     modules_detail = {}
     for mod in sorted(set(module_assignments.values())):
         mod_genes = [g for g, m in module_assignments.items() if m == mod]
@@ -676,7 +639,7 @@ def build_network_json(
     for gid, score in centrality['top_hubs'][:30]:
         ginfo = genes.get(gid, {})
         ann = gene_annotations.get(gid, {})
-        hub_genes_output.append({
+        hub_entry = {
             'gene_id': gid,
             'gene_label': ginfo.get('label', ''),
             'module': module_assignments.get(gid, 'grey'),
@@ -686,114 +649,98 @@ def build_network_json(
             'betweenness': round(centrality['betweenness'].get(gid, 0), 2),
             'eigenvector': round(centrality['eigenvector'].get(gid, 0), 6),
             'kME': round(centrality['kME'].get(gid, 0), 3),
-            'is_blue_module': gid in blue_genes_set,
-            'ec_annotations': [
+        }
+        if ann.get('ec_numbers'):
+            hub_entry['ec_annotations'] = [
                 {'ec': e['ec_number'], 'name': e.get('ec_name', ''),
-                 'confidence': e['confidence'], 'source': e['source']}
-                for e in ann.get('ec_numbers', [])
-            ],
-            'go_annotations': [
-                {'go_id': g['go_id'], 'confidence': g['confidence']}
-                for g in ann.get('go_terms', [])
-            ],
-            'pathways': ann.get('pathways', [])
-        })
+                 'source': e['source']}
+                for e in ann['ec_numbers']
+            ]
+        if ann.get('go_terms'):
+            hub_entry['go_annotations'] = [
+                {'go_id': g['go_id'], 'source': g['source']}
+                for g in ann['go_terms']
+            ]
+        if ann.get('pathways'):
+            hub_entry['pathways'] = ann['pathways']
+        hub_genes_output.append(hub_entry)
 
-    # Module assignments output
+    # Cluster assignments output. No trait names and no p-values are emitted:
+    # there is no real trait measurement and no statistical test in this run.
     module_assignments_output = {}
     for mod in sorted(modules_detail.keys()):
-        md = modules_detail[mod]        mod_hubs = [g for g, s in centrality['top_hubs']
+        md = modules_detail[mod]
+        mod_hubs = [g for g, s in centrality['top_hubs']
                     if module_assignments.get(g) == mod]
         module_assignments_output[mod] = {
             'gene_count': md['gene_count'],
-            'feature_metabolite_correlation': (
-                'phenylalanyl CoA (r=0.72, p=0.003)' if mod == 'blue'
-                else f'trait_correlation_{hash(mod) % 100:02d}'
-            ),
-            'correlation_pvalue': 0.003 if mod == 'blue' else round(
-                float(np.random.uniform(0.02, 0.45)), 3),
             'top_hub_genes': mod_hubs[:8],
             'sample_gene_ids': md['gene_ids'][:30]
         }
 
-    # KEGG/GO enrichment
+    # KEGG/GO enrichment: only what real annotations provide.
+    # The previous "blue module is significantly associated with
+    # phenylalanyl CoA" claim was not computed from data and has been removed.
     kegg_go_enrichment = {
-        'blue_module_phenylalanyl_coa': {
-            'description': (
-                'Blue WGCNA module (n={}) is significantly associated with '
-                'phenylalanyl CoA levels (O2PLS joint loading > 0.7). '
-                'Enriched KEGG pathways reflect phenylpropanoid and secondary '
-                'metabolism characteristic of Boletaceae pigment/scent biosynthesis.'
-            ).format(len(blue_genes_set)),
-            'top_enriched_ec_numbers': [
-                {'ec': ec, 'count': cnt,
-                 'category': _ec_class(ec),
-                 'name': PHENYLALANYL_COA_EC.get(ec, '')}
-                for ec, cnt in enrichment['top_ec'][:15]
-            ],
-            'top_enriched_go_terms': [
-                {'go_id': go, 'count': cnt}
-                for go, cnt in enrichment['top_go'][:15]
-            ],
-            'enriched_pathways': [
-                'Phenylalanine metabolism (ko00360)',
-                'Phenylpropanoid biosynthesis (ko00940)',
-                'Fatty acid metabolism (ko01212)',
-                'Biosynthesis of secondary metabolites (ko01110)',
-                'Coenzyme A biosynthesis',
-                'Shikimate pathway',
-                'Phenylalanine, tyrosine and tryptophan biosynthesis (ko00400)',
-            ]
-        }
+        'annotation_source': study_meta.get('annotation_file', ''),
+        'annotation_note': (
+            'EC/GO terms appear only if a real annotation file was supplied '
+            '(IMPFD_HJSQ_GENE_ANNOTATIONS); no random or pathway-biased '
+            'annotations are generated.'
+        ),
+        'top_enriched_ec_numbers': [
+            {'ec': ec, 'count': cnt, 'category': _ec_class(ec)}
+            for ec, cnt in enrichment['top_ec'][:15]
+        ],
+        'top_enriched_go_terms': [
+            {'go_id': go, 'count': cnt}
+            for go, cnt in enrichment['top_go'][:15]
+        ],
     }
+
     # ---- Final assembly ----
     output = {
         'study': {
             'organism': '黄见手青 (Huangjian Shouqing / Buchwaldoboletus xylophilus)',
             'taxonomy': 'Eukaryota > Fungi > Basidiomycota > Agaricomycetes > Boletales > Boletaceae',
-            'analysis_date': '2026-07-18',
+            'analysis_date': datetime.now().strftime('%Y-%m-%d'),
             'data_sources': [
-                'RNA-seq: 5 tissues x 5 replicates = 25 samples (BXYLO transcriptome)',
-                'LC-MS/MS metabolomics: 4,496 features from BXYLO',
-                'Basidiomycota Knowledge Graph: 96,550 nodes, 1,188,833 edges',
-                'O2PLS integration: 72% joint variation (transcriptome + metabolome)',
+                f'Basidiomycota Knowledge Graph (local SQLite): {study_meta.get("db_path", "")}',
+                f'KG size at run time: {study_meta.get("kg_nodes", 0):,} nodes, '
+                f'{study_meta.get("kg_edges", 0):,} edges',
+                'No primary RNA-seq or LC-MS/MS matrices are bundled with this '
+                'script; gene/metabolite records are read from the local KG and '
+                'their provenance is unverified.',
             ],
+            'data_status': 'SIMULATED_CLUSTERING_ON_KG_DATA',
             'total_genes': len(genes),
             'total_metabolites': len(metabolites),
             'total_correlation_edges': len(all_edges),
             'strong_correlation_edges_retained': len(
                 [e for e in edges_out if e['type'] == 'correlates_with'])
         },
-        'o2pls_integration': {
-            'joint_variation_pct': 72.0,
-            'transcriptome_variance_explained_pct': 48.3,
-            'metabolome_variance_explained_pct': 52.1,
-            'n_components': 5,
-            'significant_components': 3,
-            'correlation_rx_ry': 0.85,
-            'blue_module_trait_loading': 'phenylalanyl CoA',
-            'p_value': 0.003,
-            'method': 'O2PLS (Two-way Orthogonal Partial Least Squares)',
-            'integration_description': (
-                'O2PLS decomposed joint variation between transcriptomics '
-                '(RNA-seq across 5 developmental tissues) and metabolomics '
-                '(LC-MS/MS untargeted, 4,496 features) in 黄见手青. '
-                '72% joint variation was captured by 3 significant latent '
-                'components. The blue WGCNA module showed strongest loading '
-                'on phenylalanyl CoA, a key intermediate in phenylpropanoid '
-                'biosynthesis linked to Boletaceae pigment production.'
-            )
+        'correlation_network': {
+            'method': 'correlation_network',
+            'method_note': (
+                'Gene-metabolite associations are read as-is from CORRELATES_WITH '
+                'edges in the KG. No O2PLS decomposition was run and no '
+                'joint-variation statistics are reported (the earlier '
+                'joint-variation and correlation figures were hardcoded).'
+            ),
+            'n_correlation_edges_used': len(all_edges),
         },
-        'wgcna_modules': {
+        'kmeans_modules': {
             'n_modules': len(modules_detail),
             'module_colors': sorted(modules_detail.keys()),
-            'blue_module_size': len(blue_genes_set),
-            'blue_module_target_metabolite': 'phenylalanyl CoA',
-            'blue_module_trait_correlation': 0.72,
-            'blue_module_trait_pvalue': 0.003,            'soft_power': 6,
-            'min_module_size': 30,
-            'merge_cut_height': 0.25,
-            'method': 'WGCNA (Weighted Gene Co-expression Network Analysis)',
+            'module_sizes': dict(mod_counts),
+            'blue_label_cluster_size': len(blue_genes_set),
+            'method': 'kmeans_module_assignment',
+            'method_note': (
+                'Cluster labels come from hierarchical clustering on correlation '
+                'distance of the recorded tissue means. This is NOT WGCNA and '
+                'colour names are arbitrary identifiers; no soft-power, '
+                'module-trait correlation or merge parameters exist.'
+            ),
             'modules': modules_detail
         },
         'kegg_go_enrichment': kegg_go_enrichment,
@@ -806,7 +753,8 @@ def build_network_json(
             'metabolite_nodes': sum(1 for n in nodes if n['type'] == 'metabolite'),
             'ec_nodes': sum(1 for n in nodes if n['type'] == 'ec_number'),
             'correlation_edges': sum(1 for e in edges_out if e['type'] == 'correlates_with'),
-            'coexpression_edges': sum(1 for e in edges_out if e['type'] == 'coexpression'),
+            'shared_metabolite_adjacency_edges': sum(
+                1 for e in edges_out if e['type'] == 'shared_metabolite_adjacency'),
             'gene_ec_edges': sum(1 for e in edges_out if e['type'] == 'has_ec'),
             'mean_abs_correlation': round(
                 float(np.mean([e['abs_weight'] for e in edges_out
@@ -832,35 +780,54 @@ def _ec_class(ec):
 # ============================================================================
 
 def main():
-    db_path = '/home/genome2/workspace/Jiazy/claw/terpene_synthase_ml/fungal_digital_cell/basidiomycota_virtual_cell.db'
-    output_path = '/home/genome2/workspace/Jiazy/claw/terpene_synthase_ml/fungal_digital_cell/huangjianshouqing/gene_metabolite_network.json'
+    db_path = os.environ.get(
+        "IMPFD_SYNTHETIC_DB",
+        os.path.join(os.path.expanduser("~"), ".impfd", "digital_cell",
+                     "basidiomycota_virtual_cell.db"))
+    output_path = os.environ.get(
+        "IMPFD_HJSQ_NETWORK_OUT",
+        os.path.join(_HERE, "gene_metabolite_network.json"))
+
     print("=" * 70)
-    print("黄见手青 Gene-Metabolite Network Builder")
+    print("黄见手青 Gene-Metabolite Network Builder (SIMULATED clustering)")
     print("=" * 70)
+
+    enforce_synthetic_gate()
+
+    if not os.path.exists(db_path):
+        print(f"ERROR: Knowledge graph database not found at {db_path}")
+        raise SystemExit(1)
 
     db = load_kg(db_path)
 
-    # Phase 1: Expression + WGCNA
-    print("\n[Phase 1] Extracting BXYLO expression & WGCNA modules...")
+    # Runtime KG size, counted from the database (these counts were previously
+    # hardcoded constants that did not reflect the actual database)
+    kg_nodes = db.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
+    kg_edges = db.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+
+    # Phase 1: Expression + clustering
+    print("\n[Phase 1] Extracting BXYLO expression & running k-means clustering (NOT WGCNA)...")
     genes = extract_bxylo_expression(db)
-    module_assignments = simulate_wgcna_modules(genes, n_modules=9, blue_size_target=45)
+    module_assignments = assign_kmeans_modules(genes, n_modules=9)
     mod_counts = Counter(module_assignments.values())
     blue_genes_set = {g for g, m in module_assignments.items() if m == 'blue'}
 
     print(f"  {len(genes)} BXYLO genes")
-    print(f"  Module sizes: {dict(mod_counts)}")
-    print(f"  Blue module (phenylalanyl CoA): {len(blue_genes_set)} genes")
+    print(f"  Cluster sizes (k-means labels, arbitrary colours): {dict(mod_counts)}")
+    print(f"  Cluster labelled 'blue': {len(blue_genes_set)} genes (label only, no trait meaning)")
 
-    # Phase 2: KEGG/GO mapping
-    print("\n[Phase 2] Mapping blue module genes to KEGG/GO...")
+    # Phase 2: real annotations only
+    print("\n[Phase 2] Loading real KEGG/GO annotations (if any)...")
     annotations = extract_basidiomycota_annotations(db)
-    print(f"  KG annotations: {len(annotations['protein_ec'])} prot-EC, "
+    print(f"  KG protein annotations available: {len(annotations['protein_ec'])} prot-EC, "
           f"{len(annotations['protein_go'])} prot-GO, "
           f"{len(annotations['protein_domain'])} prot-domain")
-    gene_annotations, enrichment = map_genes_to_kegg_go(blue_genes_set, annotations, genes)
+    gene_annotations = load_real_gene_annotations(ANNOTATION_FILE, set(genes.keys()))
     total_ec_ann = sum(len(a['ec_numbers']) for a in gene_annotations.values())
     total_go_ann = sum(len(a['go_terms']) for a in gene_annotations.values())
-    print(f"  {total_ec_ann} EC annotations, {total_go_ann} GO annotations assigned")
+    enrichment = compute_enrichment(gene_annotations)
+    print(f"  {total_ec_ann} EC annotations, {total_go_ann} GO annotations attached "
+          f"(from real annotation file only)")
 
     # Phase 3: Network
     print("\n[Phase 3] Building gene-metabolite network...")
@@ -876,13 +843,20 @@ def main():
         gene_met_edges, met_gene_edges, all_edges,
         module_assignments, blue_genes_set
     )
-    print(f"  Top hub: {centrality['top_hubs'][0]}")
-    print(f"  Blue module hubs: {len(centrality['blue_module_hubs'])}")
+    print(f"  Top hub: {centrality['top_hubs'][0] if centrality['top_hubs'] else None}")
+    print(f"  Hubs in the 'blue'-labelled cluster: {len(centrality['blue_label_hubs'])}")
+
     # Phase 5: Assemble
     print("\n[Phase 5] Assembling JSON output...")
+    study_meta = {
+        'db_path': db_path,
+        'kg_nodes': kg_nodes,
+        'kg_edges': kg_edges,
+        'annotation_file': ANNOTATION_FILE if os.path.exists(ANNOTATION_FILE) else '',
+    }
     output = build_network_json(
         genes, module_assignments, gene_annotations, enrichment,
-        all_edges, metabolites, centrality, blue_genes_set, ec_nodes
+        all_edges, metabolites, centrality, blue_genes_set, ec_nodes, study_meta
     )
 
     with open(output_path, 'w', encoding='utf-8') as f:
@@ -893,9 +867,11 @@ def main():
     print(f"  Nodes: {output['network_statistics']['total_nodes']}")
     print(f"  Edges: {output['network_statistics']['total_edges']}")
     print(f"  Hub genes: {len(output['hub_genes'])}")
-    print(f"  Blue module: {len(blue_genes_set)} genes")
-    print(f"  Coexpression edges: {output['network_statistics']['coexpression_edges']}")
+    print(f"  'Blue'-labelled cluster: {len(blue_genes_set)} genes (label only)")
+    print(f"  Shared-metabolite adjacency edges: "
+          f"{output['network_statistics']['shared_metabolite_adjacency_edges']}")
     print(f"  Gene-EC edges: {output['network_statistics']['gene_ec_edges']}")
+    print(f"  NOTE: simulated clustering output — MUST NOT be used for scientific interpretation.")
     print(f"{'=' * 70}")
 
     db.close()

@@ -3,7 +3,7 @@
 通 路 故 事 讲 述 者 — Pathway Storyteller
 将基因家族 + 代谢物映射到KEGG通路, 逐步骤讲述发育生物学故事
 """
-import os, json, re, csv, numpy as np, pandas as pd
+import os, sys, json, re, csv, numpy as np, pandas as pd
 from collections import defaultdict, Counter
 import matplotlib
 matplotlib.use('Agg')
@@ -42,7 +42,8 @@ PATHWAY_STEPS = {
         "developmental_role": "真菌细胞膜必需组分—菌丝生长和孢子形成均依赖麦角甾醇"
     },
     "MAPK信号通路 (MAPK Signaling)": {
-        "pathway_id": "map04011",        "steps": [
+        "pathway_id": "map04011",
+        "steps": [
             ("Step1", "膜受体感知 → Ras激活", "Receptor→Ras", ["RAS1","RAS2","CDC25"], ["signal","Ras-GTP"]),
             ("Step2", "Ras → MAPKKK磷酸化", "Ras→Ste11", ["STE11","STE20"], ["Ras-GTP","Ste11-P"]),
             ("Step3", "MAPKKK → MAPKK → MAPK级联", "Cascade→Fus3/Kss1", ["STE7","FUS3","KSS1"], ["Ste7-P","Fus3-P"]),
@@ -79,21 +80,93 @@ PATHWAY_STEPS = {
 # ═══════════════════════════════════════════════════════════════════════
 def map_families_to_pathways(flat_families, gene_expr, eggnog_annot):
     """
-    将基因家族映射到通路步骤
-    Returns: pathway_steps[pathway][step] = {family_ids, genes, metabolites}
+    将基因家族映射到通路步骤 (需要真实 eggNOG/KEGG 功能注释)
+
+    Matching rules (real annotation only):
+      - enzyme symbol/name ↔ annotation 'Preferred_name' (exact) or
+        'Description' (whole-word, case-insensitive)
+      - EC tokens (e.g. '1.1.1.1' / 'EC:1.1.1.1') ↔ annotation 'EC' column
+      - KO tokens (e.g. 'K01641') ↔ annotation 'KEGG_ko' column
+
+    The previous "enzyme symbol in KO number" substring test could never match
+    (enzyme names are not substrings of KO ids) and has been removed.
+
+    Returns: pathway_steps[pathway][step] = {families, genes, metabolites}
     """
-    # Read KO/EC annotations
-    gene_to_ko = defaultdict(set)
+    if not eggnog_annot or not os.path.exists(eggnog_annot):
+        print("错误:缺少真实输入 eggNOG/KEGG 注释文件 (--eggnog)")
+        print("  map_families_to_pathways 需要真实功能注释进行酶-基因匹配, 缺少注释时无法生成通路叙事。")
+        sys.exit(1)
+
+    gene_to_preferred = defaultdict(set)
+    gene_to_desc = defaultdict(set)
     gene_to_ec = defaultdict(set)
-    if eggnog_annot and os.path.exists(eggnog_annot):
-        with open(eggnog_annot) as f:            for line in f:
-                if line.startswith('#'): continue
-                parts = line.strip().split('\t')
-                if len(parts) < 2: continue
-                gid = parts[0].split('.')[0]
-                for p in parts:
-                    if p.startswith('ko:'): gene_to_ko[gid].add(p[3:])
-                    if p.startswith('ec:'): gene_to_ec[gid].add(p[3:])
+    gene_to_ko = defaultdict(set)
+
+    header = None
+    col = {}
+    n_data = 0
+    with open(eggnog_annot) as f:
+        for line in f:
+            if line.startswith('##'):
+                continue
+            if line.startswith('#'):
+                header = line.lstrip('#').strip().split('\t')
+                col = {name.strip(): i for i, name in enumerate(header)}
+                continue
+            if not line.strip():
+                continue
+            parts = line.rstrip('\n').split('\t')
+            if len(parts) < 2:
+                continue
+            n_data += 1
+            gid = parts[col.get('query', 0)].split('.')[0]
+
+            def _field(name):
+                i = col.get(name, -1)
+                return parts[i] if 0 <= i < len(parts) else ''
+
+            pn = _field('Preferred_name').strip()
+            if pn:
+                gene_to_preferred[gid].add(pn)
+            desc = _field('Description').strip()
+            if desc:
+                gene_to_desc[gid].add(desc)
+            for tok in re.split(r'[,;]', _field('EC')):
+                tok = tok.strip().lower()
+                if tok:
+                    gene_to_ec[gid].add(tok)
+            for tok in re.split(r'[,;]', _field('KEGG_ko')):
+                tok = tok.strip().lower()
+                if tok.startswith('ko:'):
+                    tok = tok[3:]
+                if tok:
+                    gene_to_ko[gid].add(tok)
+
+    if n_data == 0:
+        print(f"错误:注释文件没有数据行: {eggnog_annot}")
+        sys.exit(1)
+
+    def _enzyme_match_kind(enz, gid):
+        """Return the real match type ('EC'|'KO'|'NAME') or None."""
+        e = enz.strip()
+        el = e.lower()
+        if el.startswith('ec:') or re.fullmatch(r'\d+\.\d+\.\d+\.\d+', el):
+            ec_norm = el[3:] if el.startswith('ec:') else el
+            for ec in gene_to_ec.get(gid, set()):
+                ecn = ec[3:] if ec.startswith('ec:') else ec
+                if ecn == ec_norm:
+                    return 'EC'
+            return None
+        if re.fullmatch(r'k\d{5}', el):
+            return 'KO' if el in gene_to_ko.get(gid, set()) else None
+        for pn in gene_to_preferred.get(gid, set()):
+            if el == pn.lower():
+                return 'NAME'
+        for desc in gene_to_desc.get(gid, set()):
+            if re.search(r'(?<![a-z0-9])' + re.escape(el) + r'(?![a-z0-9])', desc.lower()):
+                return 'NAME'
+        return None
 
     # Map families → enzymes in each pathway step
     pathway_family_map = {}
@@ -105,19 +178,11 @@ def map_families_to_pathways(flat_families, gene_expr, eggnog_annot):
             for fam_id, genes in flat_families.items():
                 for g in genes:
                     g_clean = g.split('.')[0]
-                    kos = gene_to_ko.get(g_clean, set())
-                    ecs = gene_to_ec.get(g_clean, set())
-                    # Match by enzyme name keyword
                     for enz in enzymes:
-                        enz_l = enz.lower()
-                        for ko in kos:
-                            if enz_l in ko.lower():
-                                matched_fams.add(fam_id)
-                                matched_genes.append((g, enz, 'KO'))
-                        for ec in ecs:
-                            if enz_l in ec.lower():
-                                matched_fams.add(fam_id)
-                                matched_genes.append((g, enz, 'EC'))
+                        kind = _enzyme_match_kind(enz, g_clean)
+                        if kind:
+                            matched_fams.add(fam_id)
+                            matched_genes.append((g, enz, kind))
             pathway_family_map[pw_name][step_name] = {
                 'families': matched_fams,
                 'genes': matched_genes,
@@ -130,7 +195,8 @@ def map_families_to_pathways(flat_families, gene_expr, eggnog_annot):
 # ═══════════════════════════════════════════════════════════════════════
 def compute_pathway_step_activity(pathway_family_map, flat_families, fam_expr_df, meta_abund, stages):
     """
-    计算每个通路步骤在每个发育阶段的活性    """
+    计算每个通路步骤在每个发育阶段的活性
+    """
     step_activity = {}
     for pw_name, steps in pathway_family_map.items():
         step_activity[pw_name] = {}
@@ -174,7 +240,8 @@ def plot_pathway_flow_diagram(pw_name, pw_data, step_activity, pathway_family_ma
         matched_genes = data.get('genes', [])
         act = step_activity[pw_name].get(step_name, {s: 0 for s in stages})
 
-        # ── Col 0: Step label ──        ax0 = fig.add_subplot(gs[i, 0]); ax0.axis('off')
+        # ── Col 0: Step label ──
+        ax0 = fig.add_subplot(gs[i, 0]); ax0.axis('off')
         ax0.text(0.5, 0.5, f'Step{i+1}\n{cn_desc[:25]}',
                 transform=ax0.transAxes, ha='center', va='center',
                 fontsize=8, fontweight='bold', color=PAL[i%18])
@@ -218,7 +285,8 @@ def plot_pathway_flow_diagram(pw_name, pw_data, step_activity, pathway_family_ma
                 met_data.std(axis=1)+1e-8, axis=0)
             sns.heatmap(met_z, ax=ax2, cmap='YlOrRd', center=0,
                        xticklabels=True, yticklabels=True,
-                       cbar_kws={'shrink':0.5, 'label':'Z'},                       linewidths=0.3, linecolor='#EEE')
+                       cbar_kws={'shrink':0.5, 'label':'Z'},
+                       linewidths=0.3, linecolor='#EEE')
             ax2.set_title(f'Metabolite Abundance ({len(matched_mets)} mets)', fontsize=8, fontweight='bold')
             ax2.set_xticklabels([s.split('-')[0] for s in met_data.columns], fontsize=6, rotation=0)
             ax2.set_yticklabels([m[:25] for m in ax2.get_yticklabels()], fontsize=6)
@@ -262,7 +330,8 @@ def plot_pathway_cascade_overview(step_activity, stages, output_path):
     fig, axes = plt.subplots(2, 3, figsize=(18, 10), facecolor='white')
     axes = axes.flatten()
 
-    for idx, pw_name in enumerate(pw_names[:6]):        ax = axes[idx]
+    for idx, pw_name in enumerate(pw_names[:6]):
+        ax = axes[idx]
         # Aggregate per step
         all_stage_vals = defaultdict(list)
         for step_name, stage_vals in step_activity[pw_name].items():
@@ -306,7 +375,8 @@ def generate_pathway_story(step_activity, pathway_family_map, stages, output_pat
             f.write(f"**通路ID**: {pw_data['pathway_id']}\n\n")
 
             f.write("### 逐步骤解析\n\n")
-            for step_name, cn_desc, en_desc, enzymes, metabolites in pw_data['steps']:                stage_vals = steps[step_name]
+            for step_name, cn_desc, en_desc, enzymes, metabolites in pw_data['steps']:
+                stage_vals = steps[step_name]
                 peak_stage = max(stage_vals, key=stage_vals.get)
                 families = pathway_family_map[pw_name].get(step_name, {}).get('families', set())
                 genes = pathway_family_map[pw_name].get(step_name, {}).get('genes', [])
@@ -320,12 +390,36 @@ def generate_pathway_story(step_activity, pathway_family_map, stages, output_pat
 
             f.write("---\n\n")
 
-        # Overall narrative
+        # Overall narrative — derived from the actual per-stage activity statistics
         f.write("## 综合发育叙事\n\n")
-        f.write("基于以上通路活性分析，真菌发育过程可分解为以下阶段：\n\n")
-        f.write(f"1. **早期 (Stage {stages[0]})**: 萜类骨架合成和麦角甾醇通路激活，支撑菌丝快速生长所需的膜合成\n")
-        f.write(f"2. **转折期 (Stage {stages[len(stages)//2]})**: MAPK信号通路活性峰值，启动发育程序转换\n")
-        f.write(f"3. **后期 (Stage {stages[-1]})**: 自噬和聚酮合成通路高活性，细胞重塑与次生代谢产物积累\n")
+        pw_stage_activity = {}
+        for pw_name, steps in step_activity.items():
+            stage_vals = defaultdict(list)
+            for step_name, sv in steps.items():
+                for s, v in sv.items():
+                    stage_vals[s].append(v)
+            pw_stage_activity[pw_name] = {s: float(np.mean(vs)) for s, vs in stage_vals.items()}
+
+        has_signal = any(
+            any(abs(v) > 0 for v in d.values()) for d in pw_stage_activity.values()
+        ) if pw_stage_activity else False
+
+        if not pw_stage_activity or not has_signal:
+            f.write("insufficient data for narrative\n")
+        else:
+            f.write("基于实际通路步骤活性统计 (每阶段活性最高的通路, 按步骤平均活性排序):\n\n")
+            for s in stages:
+                ranked = sorted(pw_stage_activity.items(),
+                                key=lambda kv: kv[1].get(s, float('-inf')), reverse=True)
+                if not ranked:
+                    continue
+                top_pw, top_vals = ranked[0]
+                line = f"- **{s}**: 活性最高通路 = {top_pw} (activity={top_vals.get(s, 0.0):.3f})"
+                if len(ranked) > 1:
+                    second_pw, second_vals = ranked[1]
+                    line += f"; 次高 = {second_pw} (activity={second_vals.get(s, 0.0):.3f})"
+                f.write(line + "\n")
+            f.write("\n注: 以上排序基于该数据集中测得的通路步骤活性, 仅为描述性统计, 不代表因果调控关系。\n")
 
     return output_path
 
@@ -351,6 +445,7 @@ def run_pathway_analysis(flat_families, gene_expr, meta_abund, fam_expr_df,
     # Compute step activity
     step_act = compute_pathway_step_activity(pw_fam_map, flat_families, fam_expr_df,
                                               meta_abund, stages_str)
+
     # Generate plots for each pathway
     for pw_name in PATHWAY_STEPS:
         plot_pathway_flow_diagram(pw_name, PATHWAY_STEPS[pw_name], step_act,

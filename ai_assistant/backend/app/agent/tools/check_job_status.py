@@ -42,7 +42,8 @@ def check_job_status(job_id: str) -> str:
                 "completed": "✅",
                 "failed": "❌",
                 "cancelled": "🚫",
-            }            emoji = status_emoji.get(job.status, "❓")
+            }
+            emoji = status_emoji.get(job.status, "❓")
 
             lines = [
                 f"{emoji} 任务状态 / Job Status: **{job.status.upper()}**",
@@ -86,7 +87,8 @@ def check_job_status(job_id: str) -> str:
                 if result_list:
                     cat_counts: dict[str, int] = {}
                     for r in result_list:
-                        cat = r.category or "other"                        cat_counts[cat] = cat_counts.get(cat, 0) + 1
+                        cat = r.category or "other"
+                        cat_counts[cat] = cat_counts.get(cat, 0) + 1
                     lines.append(f"\n📁 结果文件 / Results: {len(result_list)} files")
                     for cat, count in sorted(cat_counts.items()):
                         lines.append(f"  • {cat}: {count}")

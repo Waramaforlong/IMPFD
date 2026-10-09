@@ -4,18 +4,24 @@
 All settings can be overridden via environment variables.
 """
 import os
+from pathlib import Path
 
 
 def _find_scripts_dir():
-    """Resolve the scripts directory from env var or source checkout location."""
+    """Resolve the scripts directory from env var or checkout/install location.
+
+    Returns:
+        pathlib.Path: Absolute path to the bundled _scripts directory, so that
+        every path consumer (config, _resource_locator, CLI) shares one type.
+    """
     env_dir = os.environ.get("IMPFD_SCRIPTS_DIR", "")
     if env_dir:
-        return env_dir
+        return Path(env_dir)
 
-    # Look relative to this file (source checkout)
-    this_dir = os.path.dirname(os.path.abspath(__file__))
-    scripts_dir = os.path.join(this_dir, "_scripts")
-    if os.path.isdir(scripts_dir):
+    # Look relative to this file (source checkout or installed package)
+    this_dir = Path(__file__).resolve().parent
+    scripts_dir = this_dir / "_scripts"
+    if scripts_dir.is_dir():
         return scripts_dir
 
     raise RuntimeError(

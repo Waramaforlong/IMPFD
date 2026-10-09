@@ -43,6 +43,7 @@ theme_nature <- function(base_size = 11) {
     plot.margin = margin(12, 12, 8, 8)
   )
 }
+
 # ── Load and merge data ───────────────────────────────────────────────────────
 cat("\n=== LOADING DATA ===\n")
 
@@ -86,6 +87,7 @@ cat(sprintf("Groups: %s\n", paste(unique(groups), collapse = ", ")))
 
 # ── Normalization ─────────────────────────────────────────────────────────────
 cat("\n=== NORMALIZATION ===\n")
+
 # Extract intensity matrix
 info_cols <- c("feature_id", "mz", "rt")
 int_mat <- as.matrix(merged[, common_samples])
@@ -131,6 +133,7 @@ pca_df <- data.frame(
   sample_id = colnames(log2_filt),
   group = meta$group[match(colnames(log2_filt), meta$sample_id)]
 )
+
 # PC1 × PC2 score plot
 p_pca <- ggplot(pca_df, aes(PC1, PC2, fill = group)) +
   geom_hline(yintercept = 0, linetype = "dashed", colour = "grey80", linewidth = 0.3) +
@@ -175,6 +178,7 @@ cat("PCA scree plot saved\n")
 
 # Write PCA scores
 write.csv(pca_df, file.path(tbl_dir, "PCA_scores.csv"), row.names = FALSE)
+
 # ── OPLS-DA ───────────────────────────────────────────────────────────────────
 cat("\n=== OPLS-DA ===\n")
 
@@ -218,6 +222,7 @@ for (comp in comps) {
   # Scores
   t_ortho <- opls_res@scoreMN[, 1]  # orthogonal
   t_pred  <- opls_res@orthoScoreMN[, 1]  # predictive
+
   score_df <- data.frame(
     T_ortho = t_ortho,
     T_pred  = t_pred,
@@ -262,6 +267,7 @@ for (comp in comps) {
 }
 
 cat("OPLS-DA complete\n")
+
 # ── Heatmap ───────────────────────────────────────────────────────────────────
 cat("\n=== HEATMAP ===\n")
 
@@ -306,17 +312,25 @@ s_trt <- meta$sample_id[meta$group == trt_grp]
 fc <- rowMeans(log2_filt[, s_trt, drop = FALSE], na.rm = TRUE) -
       rowMeans(log2_filt[, s_ref, drop = FALSE], na.rm = TRUE)
 
-# Welch t-testpvals <- apply(log2_filt, 1, function(x) {
+# Welch t-test
+pvals <- apply(log2_filt, 1, function(x) {
   a <- as.numeric(x[s_ref])
   b <- as.numeric(x[s_trt])
   tryCatch(t.test(b, a)$p.value, error = function(e) NA)
 })
 
+# BH multiple-testing correction over all features tested. The uncorrected
+# p-values are KEPT (pvalue column); padj is added alongside them.
+padj_vals <- p.adjust(pvals, method = "BH")
+
 volc_df <- data.frame(
   feature = rownames(log2_filt),
   log2FC = fc,
   pvalue = pvals,
+  padj = padj_vals,
   neg_log10_p = -log10(pvals),
+  # Flag uses the uncorrected p-value (unchanged); padj is reported in the
+  # table for FDR-controlled interpretation.
   significant = !is.na(pvals) & pvals < 0.05 & abs(fc) > 1.0
 )
 
@@ -350,7 +364,8 @@ cat(sprintf("Figures: %s\n", fig_dir))
 cat(sprintf("Tables:  %s\n", tbl_dir))
 cat("========================================\n")
 
-# List generated filesfor (f in sort(list.files(fig_dir, pattern = "\\.pdf$"))) {
+# List generated files
+for (f in sort(list.files(fig_dir, pattern = "\\.pdf$"))) {
   cat(sprintf("  PDF  %s\n", file.path(fig_dir, f)))
 }
 for (f in sort(list.files(tbl_dir, pattern = "\\.csv$"))) {

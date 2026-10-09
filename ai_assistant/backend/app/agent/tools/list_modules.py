@@ -42,7 +42,8 @@ def list_modules() -> str:
         },
         "comparative-integ": {
             "name": "比较整合 / Comparative Integration",
-            "desc": "逐组O2PLS → 比较载荷 → 分面九象限 → WGCNA模块保存Z-score",            "inputs": "species_config.csv + species_tree (optional)",
+            "desc": "逐组O2PLS → 比较载荷 → 分面九象限 → WGCNA模块保存Z-score",
+            "inputs": "species_config.csv + species_tree (optional)",
         },
         "spatial-trans": {
             "name": "空间转录组 / Spatial Transcriptomics",
@@ -86,7 +87,8 @@ def list_modules() -> str:
 
     lines.append("---")
     lines.append("💡 常用组合 / Common combinations:")
-    lines.append("- 完整多组学: `transcriptome + metabolome + integration`")    lines.append("- 仅转录组: `transcriptome`")
+    lines.append("- 完整多组学: `transcriptome + metabolome + integration`")
+    lines.append("- 仅转录组: `transcriptome`")
     lines.append("- 仅代谢组: `metabolome`")
     lines.append("- 多物种比较: `comparative-trans + comparative-metab + comparative-integ`")
     lines.append("- 空间转录组: `spatial-trans`")

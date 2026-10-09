@@ -42,7 +42,8 @@
 #                                               SHAP-style importance ·
 #                                               ROC · confusion matrix)
 #    ⑪  Composite publication figure          (Nature main-figure layout)
-##  Usage:
+#
+#  Usage:
 #    bash fungal_metabolomics_pipeline_v4_1.sh                    # auto-detect modes, all steps
 #    bash fungal_metabolomics_pipeline_v4_1.sh --feature-detector pyopenms
 #    bash fungal_metabolomics_pipeline_v4_1.sh --feature-detector external \
@@ -86,7 +87,8 @@ BASE_OUTPUT_DIR="${BASE_OUTPUT_DIR:-./metab_results}"
 BASE_LOG_DIR="${BASE_LOG_DIR:-./metab_logs}"
 BASE_TEMP_DIR="${BASE_TEMP_DIR:-./metab_tmp}"
 
-# Statistical thresholdsPADJ_CUTOFF=${PADJ_CUTOFF:-0.05}
+# Statistical thresholds
+PADJ_CUTOFF=${PADJ_CUTOFF:-0.05}
 LOG2FC_CUTOFF=${LOG2FC_CUTOFF:-1.0}
 VIP_CUTOFF=${VIP_CUTOFF:-1.0}
 ML_N_FEATURES=${ML_N_FEATURES:-50}
@@ -130,7 +132,8 @@ usage() {
     cat << 'USAGE'
 Fungal Metabolomics Analysis Pipeline  v4.1
 
-Usage:  bash fungal_metabolomics_pipeline_v4_1.sh [options]
+Usage:
+  bash fungal_metabolomics_pipeline_v4_1.sh [options]
 
 Options:
   --feature-detector <name>   auto | pyopenms | pymzml | external   (default: auto)
@@ -174,7 +177,8 @@ parse_args() {
             --allow-synthetic)
                 ALLOW_SYNTHETIC=1; shift ;;
             --step)
-                RUN_STEP="$2"; shift 2 ;;            --from-step)
+                RUN_STEP="$2"; shift 2 ;;
+            --from-step)
                 FROM_STEP="$2"; shift 2 ;;
             --debug)
                 DEBUG_MODE=1; shift ;;
@@ -218,7 +222,8 @@ step_ordinal() {
         pca)            echo 8 ;;
         oplsda)         echo 9 ;;
         differential)   echo 10 ;;
-        enrichment)     echo 11 ;;        ml)             echo 12 ;;
+        enrichment)     echo 11 ;;
+        ml)             echo 12 ;;
         composite)      echo 13 ;;
         report)         echo 14 ;;
         "")             echo 0 ;;
@@ -262,7 +267,8 @@ should_run_step() {
 #
 # Gradient ramps:
 #   Volcano-up   : #FFF5F0 → #FC9272 → #A50F15
-#   Volcano-down : #F7FBFF → #9ECAE1 → #08519C#   Heatmap      : rev(RdYlBu11)  blue-cold → yellow → red-hot
+#   Volcano-down : #F7FBFF → #9ECAE1 → #08519C
+#   Heatmap      : rev(RdYlBu11)  blue-cold → yellow → red-hot
 #   ML-tier      : #E64B35 (Top) / #3C5488 (Mid) / #4DBBD5 (Other)
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -307,6 +313,7 @@ detect_ion_modes() {
     log_info "  $label : $count raw files detected"
     done
 }
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # SET PER-MODE DIRECTORY VARIABLES
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -351,6 +358,7 @@ cat << EOF
       RT tolerance (min)       : $RT_TOLERANCE
       Noise threshold          : $NOISE_THRESHOLD
       Peak width range (s)     : ${MIN_PEAK_WIDTH}–${MAX_PEAK_WIDTH}
+
     STATISTICS
       FDR (BH) cutoff          : $PADJ_CUTOFF
       |log₂FC| cutoff          : $LOG2FC_CUTOFF
@@ -394,7 +402,8 @@ Build metab_samples_<mode>.txt from mzML (or wiff/wiff2) file names.
 Naming: <mode>-<Group>-<Rep>.<ext>   e.g.  pos-A-1.mzML   neg-B-3.wiff2
 The ion-mode prefix is stripped so downstream uses group-replicate IDs.
 """
-import os, re, sys, globfrom collections import Counter
+import os, re, sys, glob
+from collections import Counter
 
 raw_dir   = os.environ.get("RAW_DIR",           "./metabolomics_raw")
 mode      = os.environ.get("CURRENT_ION_MODE",  "pos")
@@ -438,7 +447,8 @@ for fp in all_files:
                         raw_ext=ext.lstrip(".")))
 
 samples.sort(key=lambda x: (x["group"], int(x["replicate"])))
-os.makedirs(os.path.dirname(os.path.abspath(meta_file)), exist_ok=True)with open(meta_file, "w") as f:
+os.makedirs(os.path.dirname(os.path.abspath(meta_file)), exist_ok=True)
+with open(meta_file, "w") as f:
     f.write("group\treplicate\tsample_id\traw_path\tmzml_path\traw_ext\n")
     for s in samples:
         f.write(f"{s['group']}\t{s['replicate']}\t{s['sample_id']}\t"
@@ -482,7 +492,8 @@ convert_to_mzml() {
     if command -v msconvert &>/dev/null; then
         msconvert_cmd="msconvert"
     elif command -v docker &>/dev/null; then
-        log_warn "msconvert not found; using Docker ProteoWizard container"        msconvert_cmd="docker run --rm -v $(pwd):$(pwd) -w $(pwd) \
+        log_warn "msconvert not found; using Docker ProteoWizard container"
+        msconvert_cmd="docker run --rm -v $(pwd):$(pwd) -w $(pwd) \
             chambm/pwiz-skyline-i-agree-to-the-vendor-licenses wine msconvert"
     else
         log_error "Install ProteoWizard (msconvert) or Docker for wiff/wiff2 conversion."
@@ -526,6 +537,7 @@ convert_to_mzml() {
 
 run_feature_detection() {
     log_step "④ Feature detection & alignment  [$CURRENT_ION_MODE]"
+
     # ── External-table mode: skip in-script extraction, validate, copy in ──
     # Pick the right external path for the current ion mode.
     local ext_table=""
@@ -571,6 +583,7 @@ missing_cols = required - set(ft.columns)
 if missing_cols:
     print(f"VALIDATION_FAIL: missing required columns: {sorted(missing_cols)}")
     sys.exit(1)
+
 sample_ids   = list(meta["sample_id"])
 covered      = [s for s in sample_ids if s in ft.columns]
 not_covered  = [s for s in sample_ids if s not in ft.columns]
@@ -614,6 +627,7 @@ import os, sys, glob, warnings
 import numpy as np
 import pandas as pd
 warnings.filterwarnings("ignore")
+
 # ── Environment ─────────────────────────────────────────────────────────────
 meta_file        = os.environ.get("META_FILE",         "metab_samples.txt")
 out_dir          = os.environ.get("OUTPUT_DIR",        "./metab_results")
@@ -658,7 +672,8 @@ strategy_errors = []
 
 def try_pyopenms():
     """Returns dict of features or raises."""
-    import pyopenms as oms    local = {}
+    import pyopenms as oms
+    local = {}
     for i, (sid, fp) in enumerate(mzml_map.items(), 1):
         print(f"  [{i}/{len(mzml_map)}] {sid} (pyOpenMS)")
         try:
@@ -702,7 +717,8 @@ def try_pymzml():
             run = pymzml.run.Reader(fp, MS_precisions={1: 5e-6, 2: 20e-6})
             for spec in run:
                 if spec.ms_level != 1:
-                    continue                rt_min = spec.scan_time_in_minutes()
+                    continue
+                rt_min = spec.scan_time_in_minutes()
                 for mz, intensity in zip(spec.mz, spec.i):
                     if intensity < noise_thr:
                         continue
@@ -746,7 +762,8 @@ if detector_choice == "auto":
         # Keep whichever produced more.
         if result2 and (not result or len(result2) > len(result)):
             result = result2
-    all_features = result or {}elif detector_choice == "pyopenms":
+    all_features = result or {}
+elif detector_choice == "pyopenms":
     all_features = run_strategy("pyopenms") or {}
 elif detector_choice == "pymzml":
     all_features = run_strategy("pymzml") or {}
@@ -790,7 +807,8 @@ def merge_close(df, ppm_tol, rt_tol_min):
         cluster = [i]
         for j, r2 in df.iterrows():
             if j <= i or j in used: continue
-            dppm = abs(r["mz"] - r2["mz"]) / max(r["mz"], 1e-9) * 1e6            drt  = abs(r["rt"] - r2["rt"])
+            dppm = abs(r["mz"] - r2["mz"]) / max(r["mz"], 1e-9) * 1e6
+            drt  = abs(r["rt"] - r2["rt"])
             if dppm <= ppm_tol and drt <= rt_tol_min:
                 cluster.append(j)
         rep = df.loc[cluster]
@@ -834,7 +852,8 @@ if len(ft) < min_features and not allow_synthetic:
     print("    re-run the pipeline pointing to it:")
     print("")
     print("      • MS-DIAL                 (GUI, http://prime.psc.riken.jp/)")
-    print("      • MZmine 3 / 4            (GUI/CLI, https://mzmine.github.io/)")    print("      • OpenMS FeatureFinderCentroided / FeatureFinderMetabo")
+    print("      • MZmine 3 / 4            (GUI/CLI, https://mzmine.github.io/)")
+    print("      • OpenMS FeatureFinderCentroided / FeatureFinderMetabo")
     print("")
     print("    Export a CSV with columns:")
     print("      feature_id, mz, rt, <one column per sample_id>")
@@ -879,6 +898,7 @@ PYEOF
 
 run_metabolite_identification() {
     log_step "⑤ Metabolite identification  [$CURRENT_ION_MODE]"
+
     cat > "$TEMP_DIR/identification.py" << 'PYEOF'
 #!/usr/bin/env python3
 """
@@ -922,7 +942,8 @@ def parse_msp(path):
             if not line:
                 if cur: entries.append(cur)
                 cur, in_peaks = {}, False
-            elif in_peaks:                pass   # skip fragment peaks
+            elif in_peaks:
+                pass   # skip fragment peaks
             elif line.upper().startswith("NUM PEAKS"):
                 in_peaks = True
             elif ":" in line:
@@ -966,7 +987,8 @@ for db_name, pattern in DB_NAMES.items():
                         pm = e.get("PRECURSORMZ", e.get("PRECURSOR_MZ",
                               e.get("MW","0")))
                         mz = float(pm)
-                    except Exception:                        continue
+                    except Exception:
+                        continue
                     db_entries.append(dict(
                         name     = e.get("NAME","Unknown"),
                         mz       = mz,
@@ -1010,7 +1032,8 @@ print(f"DB entries after mode filter: {len(db_filtered)} / {len(db_entries)}")
 FUNGAL_CLASSES = {
     "Polyketide":           ["polyketide","aflatoxin","ochratoxin","lovastatin",
                              "citrinin","patulin","zearalenone","fumonisin",
-                             "alternariol","deoxynivalenol","nivalenol"],    "Terpenoid":            ["terpenoid","terpene","sesquiterpene","diterpene",
+                             "alternariol","deoxynivalenol","nivalenol"],
+    "Terpenoid":            ["terpenoid","terpene","sesquiterpene","diterpene",
                              "sterol","ergosterol","trichothecene","gibberellin",
                              "carotenoid","lanosterol","squalene"],
     "Nonribosomal peptide": ["nonribosomal","cyclosporin","gliotoxin",
@@ -1054,7 +1077,8 @@ def classify(name):
             if any(kw in nl for kw in kws)]
     return hits if hits else ["Unclassified"]
 
-# ── Match features to DB entries ─────────────────────────────────────────────annotations = []
+# ── Match features to DB entries ─────────────────────────────────────────────
+annotations = []
 for _, row in ft.iterrows():
     best = None
     for entry in db_filtered:
@@ -1098,7 +1122,8 @@ print(f"Annotated: {n_id} / {len(ann_df)} features (level ≤3)  [{ion_mode}]")
 PYEOF
 
     OUTPUT_DIR="$OUTPUT_DIR" DB_DIR="$DB_DIR" \
-    MASS_ERROR_PPM="$MASS_ERROR_PPM" ION_MODE_LABEL="$ION_MODE_LABEL" \        python3 "$TEMP_DIR/identification.py" \
+    MASS_ERROR_PPM="$MASS_ERROR_PPM" ION_MODE_LABEL="$ION_MODE_LABEL" \
+        python3 "$TEMP_DIR/identification.py" \
         > "$LOG_DIR/identification/id.log" 2>&1
     [[ $? -eq 0 ]] && log_info "Identification done [$CURRENT_ION_MODE]" \
                    || log_warn "Identification issues [$CURRENT_ION_MODE]"
@@ -1142,7 +1167,8 @@ med_norm = data.div(med, axis=1) * med.median()
 
 # 3) PQN (Probabilistic Quotient Normalisation)
 ref      = data.median(axis=1)
-pqn_fac  = data.div(ref, axis=0).median(axis=0)pqn_norm = data.div(pqn_fac, axis=1)
+pqn_fac  = data.div(ref, axis=0).median(axis=0)
+pqn_norm = data.div(pqn_fac, axis=1)
 
 # 4) log₂-PQN  (recommended default for downstream)
 log2_pqn = np.log2(pqn_norm + 1)
@@ -1186,7 +1212,8 @@ run_data_diagnostics() {
 #!/usr/bin/env python3
 """
 Post-normalisation diagnostic report.
-Reads feature_table_log2_PQN.csv and writes a one-page summary covering:  • feature count, sample count
+Reads feature_table_log2_PQN.csv and writes a one-page summary covering:
+  • feature count, sample count
   • per-column missing / zero / non-finite fractions
   • per-feature variance distribution (quartiles)
   • constant-column count (these would break prcomp with scale.=TRUE)
@@ -1230,7 +1257,8 @@ report = {
 
 out_json = os.path.join(out_dir, "data_diagnostics", "diagnostics.json")
 out_txt  = os.path.join(out_dir, "data_diagnostics", "diagnostics.txt")
-with open(out_json, "w") as f:    json.dump(report, f, indent=2)
+with open(out_json, "w") as f:
+    json.dump(report, f, indent=2)
 
 lines = [
     "─── Post-normalisation data diagnostics ───",
@@ -1274,7 +1302,8 @@ PYEOF
         cat "$LOG_DIR/statistics/diagnostics.log" >&2
         log_error "Data diagnostics rejected the normalised matrix for [$CURRENT_ION_MODE].
   See: $LOG_DIR/statistics/diagnostics.log
-       $OUTPUT_DIR/data_diagnostics/diagnostics.txt"    fi
+       $OUTPUT_DIR/data_diagnostics/diagnostics.txt"
+    fi
     log_info "Data diagnostics passed [$CURRENT_ION_MODE]"
 }
 
@@ -1318,7 +1347,8 @@ theme_nature <- function(base_size = 11) {
       legend.text       = element_text(size = rel(0.8)),
       legend.background = element_rect(fill = alpha("white", 0.85), colour = NA),
       legend.key        = element_rect(fill = NA),
-      panel.grid.major  = element_line(colour = "grey93", linewidth = 0.25),      panel.grid.minor  = element_blank(),
+      panel.grid.major  = element_line(colour = "grey93", linewidth = 0.25),
+      panel.grid.minor  = element_blank(),
       plot.margin       = margin(12, 12, 8, 8)
     )
 }
@@ -1363,6 +1393,7 @@ if (ncol(mat) < min_pca_feat) {
     "detection step or supply an external feature table via ",
     "--feature-detector external --external-features <path>.")
 }
+
 # Diagnostic summary written alongside results for audit trail
 diag_dir <- file.path(out_dir, "pca")
 dir.create(diag_dir, showWarnings = FALSE, recursive = TRUE)
@@ -1406,7 +1437,8 @@ p1 <- ggplot(pca_df, aes(PC1, PC2, fill = group)) +
   geom_point(size = 4.5, shape = 21, stroke = 0.7, colour = "white") +
   geom_text_repel(aes(label = sample_id), size = 2.2, colour = "grey35",
                   max.overlaps = 30, segment.colour = "grey70",
-                  segment.size = 0.25) +  scale_fill_manual(values   = pal[1:ng]) +
+                  segment.size = 0.25) +
+  scale_fill_manual(values   = pal[1:ng]) +
   scale_colour_manual(values = pal[1:ng]) +
   labs(x    = sprintf("PC1  (%.1f%%)", ve[1]),
        y    = sprintf("PC2  (%.1f%%)", ve[2]),
@@ -1450,7 +1482,8 @@ p2 <- ggplot(scree, aes(PC, Var)) +
   geom_point(aes(x = as.numeric(PC), y = Cum),
              colour = "#E64B35", size = 2.8, shape = 16) +
   geom_text(aes(x = as.numeric(PC), y = Cum,
-                label = sprintf("%.0f%%", Cum)),            vjust = -0.7, size = 2.5, colour = "#E64B35") +
+                label = sprintf("%.0f%%", Cum)),
+            vjust = -0.7, size = 2.5, colour = "#E64B35") +
   scale_y_continuous(
     name     = "Variance Explained (%)",
     sec.axis = sec_axis(~ ., name = "Cumulative (%)")) +
@@ -1494,7 +1527,8 @@ REOF
     OUTPUT_DIR="$OUTPUT_DIR" META_FILE="$META_FILE" \
     ION_MODE_LABEL="$ION_MODE_LABEL" \
     MIN_FEATURES_POST_NORM="${MIN_FEATURES_POST_NORM:-50}" \
-        Rscript "$TEMP_DIR/pca_analysis.R" \        > "$LOG_DIR/statistics/pca.log" 2>&1
+        Rscript "$TEMP_DIR/pca_analysis.R" \
+        > "$LOG_DIR/statistics/pca.log" 2>&1
     local rc=$?
     if [[ $rc -ne 0 ]]; then
         echo ""
@@ -1538,7 +1572,8 @@ theme_nature <- function(base_size = 11) {
       axis.line     = element_line(linewidth = 0.45, colour = "grey30"),
       axis.ticks    = element_line(linewidth = 0.35, colour = "grey30"),
       legend.title  = element_text(size = rel(0.9), face = "bold"),
-      panel.grid.major = element_line(colour = "grey93", linewidth = 0.25),      plot.margin   = margin(12, 12, 8, 8)
+      panel.grid.major = element_line(colour = "grey93", linewidth = 0.25),
+      plot.margin   = margin(12, 12, 8, 8)
     )
 }
 
@@ -1583,6 +1618,7 @@ for (comp in comps) {
                   predI = 1, orthoI = NA,
                   crossvalI = min(7, nrow(mat)),
                   permI = 100, printL = FALSE, plotL = FALSE)
+
     scores <- data.frame(
       to    = model@scoreMN[, 1],
       to_orth = if (ncol(model@orthoScoreMN) >= 1)
@@ -1627,6 +1663,7 @@ for (comp in comps) {
                              substr(matched_name, 1, 35), feature_id),
              sig   = vip > vip_cut) %>%
       arrange(desc(vip))
+
     write.csv(vip_df, file.path(out_dir, "oplsda",
                                  paste0(cn, "_VIP_scores.csv")),
               row.names = FALSE)
@@ -1670,7 +1707,8 @@ for (comp in comps) {
                   by = c("label" = "feature_id")) %>%
         mutate(annot = ifelse(!is.na(matched_name) & matched_name != "",
                                substr(matched_name, 1, 25), label),
-               quad  = case_when(                 p > 0 & p_cor > 0 ~ "Up",
+               quad  = case_when(
+                 p > 0 & p_cor > 0 ~ "Up",
                  p < 0 & p_cor < 0 ~ "Down",
                  TRUE               ~ "NS"))
       top_s <- splot_df %>%
@@ -1714,7 +1752,8 @@ for (comp in comps) {
                     colour = "#E64B35", linewidth = 0.7, linetype = "dashed") +
         geom_hline(yintercept = 0, linewidth = 0.4, colour = "grey60") +
         annotate("point", x = 1, y = r2y/100, shape = 18, size = 4,
-                 colour = "#4DBBD5") +        annotate("point", x = 1, y = q2/100,  shape = 18, size = 4,
+                 colour = "#4DBBD5") +
+        annotate("point", x = 1, y = q2/100,  shape = 18, size = 4,
                  colour = "#E64B35") +
         annotate("text", x = 0.97, y = r2y/100 + 0.04,
                  label = sprintf("R\u00b2Y=%.2f", r2y/100),
@@ -1758,7 +1797,8 @@ run_differential_analysis() {
     cat > "$TEMP_DIR/diff_analysis.R" << 'REOF'
 # ══════════════════════════════════════════════════════════════════════════════
 # Differential Analysis — Volcano · ComplexHeatmap · Box plots
-# ══════════════════════════════════════════════════════════════════════════════options(warn = 1)
+# ══════════════════════════════════════════════════════════════════════════════
+options(warn = 1)
 suppressPackageStartupMessages({
     library(ggplot2); library(dplyr); library(ggrepel)
     library(ComplexHeatmap); library(circlize)
@@ -1802,7 +1842,8 @@ ann       <- read.csv(file.path(out_dir, "identification",
                                  "metabolite_annotations.csv"),
                        stringsAsFactors = FALSE)
 
-sample_cols <- meta$sample_id[meta$sample_id %in% colnames(ft)]groups      <- unique(meta$group)
+sample_cols <- meta$sample_id[meta$sample_id %in% colnames(ft)]
+groups      <- unique(meta$group)
 comps       <- combn(groups, 2, simplify = FALSE)
 
 for (comp in comps) {
@@ -1846,6 +1887,7 @@ for (comp in comps) {
   n_up   <- sum(res$status == "Up",   na.rm = TRUE)
   n_down <- sum(res$status == "Down", na.rm = TRUE)
   cat("  Up:", n_up, " Down:", n_down, "\n")
+
   # ── ❶ VOLCANO PLOT ────────────────────────────────────────────────────
   res$nlp <- -log10(pmax(res$p_value, 1e-300))
   top_lab <- res %>% filter(status != "NS") %>%
@@ -1891,6 +1933,7 @@ for (comp in comps) {
     rownames(mat_ht) <- ft$feature_id[ft$feature_id %in% top_ids]
     mat_ht[!is.finite(mat_ht)] <- 0
     mat_ht  <- t(scale(t(mat_ht)))
+
     rl <- ann$matched_name[match(rownames(mat_ht), ann$feature_id)]
     rl[is.na(rl) | rl == ""] <- rownames(mat_ht)[is.na(rl) | rl == ""]
     rl <- substr(rl, 1, 40)
@@ -1934,6 +1977,7 @@ for (comp in comps) {
                   column_title_gp = gpar(fontsize = 12, fontface = "bold"),
                   border          = TRUE,
                   rect_gp         = gpar(col = NA))
+
     pdf(file.path(fig_dir, paste0("heatmap_metab_", cn, ".pdf")),
         width = 9, height = max(6.5, nrow(mat_ht) * 0.2))
     draw(ht, padding = unit(c(5, 5, 5, 15), "mm"))
@@ -1978,7 +2022,8 @@ for (comp in comps) {
                                         gsub("[^A-Za-z0-9]","_", fid), ".pdf")),
              box_list[[j]], width = 3.8, height = 4.2, dpi = 300)
     }
-    if (length(box_list) >= 2) {      combined_box <- plot_grid(plotlist = box_list,
+    if (length(box_list) >= 2) {
+      combined_box <- plot_grid(plotlist = box_list,
                                  ncol = min(3, length(box_list)))
       ggsave(file.path(fig_dir, paste0("boxplot_panel_", cn, ".pdf")),
              combined_box,
@@ -2022,7 +2067,8 @@ pd <- ggplot(cls_df, aes(ymax = ymax, ymin = ymin,
 ggsave(file.path(fig_dir, "metabolite_class_donut.pdf"),
        pd, width = 9, height = 7, dpi = 300)
 
-cat("Differential analysis complete\n")REOF
+cat("Differential analysis complete\n")
+REOF
 
     OUTPUT_DIR="$OUTPUT_DIR" META_FILE="$META_FILE" \
     ION_MODE_LABEL="$ION_MODE_LABEL" \
@@ -2066,7 +2112,8 @@ theme_nature <- function(base_size = 11) {
       axis.text     = element_text(size = rel(0.85), colour = "grey30"),
       axis.line     = element_line(linewidth = 0.45, colour = "grey30"),
       axis.ticks    = element_line(linewidth = 0.35, colour = "grey30"),
-      legend.title  = element_text(size = rel(0.9), face = "bold"),      panel.grid.major = element_line(colour = "grey93", linewidth = 0.25),
+      legend.title  = element_text(size = rel(0.9), face = "bold"),
+      panel.grid.major = element_line(colour = "grey93", linewidth = 0.25),
       plot.margin   = margin(12, 12, 8, 8)
     )
 }
@@ -2110,7 +2157,8 @@ for (df_path in diff_files) {
     K <- sum(sapply(ann$classes, function(x) cls %in% x))
     if (k == 0 || K == 0) return(NULL)
     pv <- phyper(k - 1, K, N_universe - K, n_sig, lower.tail = FALSE)
-    data.frame(Pathway = cls, Count = k, Background = K,               Ratio = k / n_sig, p_value = pv,
+    data.frame(Pathway = cls, Count = k, Background = K,
+               Ratio = k / n_sig, p_value = pv,
                Comparison = comparison, stringsAsFactors = FALSE)
   })
   enrich <- bind_rows(Filter(Negate(is.null), enrich_rows))
@@ -2154,7 +2202,8 @@ for (df_path in diff_files) {
     geom_segment(aes(x = 0, xend = nlp, y = Pathway, yend = Pathway),
                  colour = "grey70", linewidth = 0.6) +
     geom_point(aes(colour = RichFactor, size = Count)) +
-    scale_colour_gradientn(      colours = c("#4DBBD5","#00A087","#E64B35"),
+    scale_colour_gradientn(
+      colours = c("#4DBBD5","#00A087","#E64B35"),
       name    = "Rich Factor") +
     scale_size_continuous(name = "Count", range = c(3, 9)) +
     geom_vline(xintercept = -log10(padj_cut), linetype = "dashed",
@@ -2198,7 +2247,8 @@ for (df_path in diff_files) {
                    width = 0.25, colour = "white", linewidth = 0.3) +
       geom_text(stat = "stratum", aes(label = after_stat(stratum)),
                 size = 2.3, colour = "grey10", fontface = "bold") +
-      scale_fill_manual(values = node_col, na.value = "grey80") +      scale_x_discrete(limits  = c("Metabolite", "Class", "Direction"),
+      scale_fill_manual(values = node_col, na.value = "grey80") +
+      scale_x_discrete(limits  = c("Metabolite", "Class", "Direction"),
                        expand  = c(0.08, 0.08)) +
       labs(y = "Feature count",
            title    = paste0("Sankey — ", comparison, "  [", ion_tag, "]"),
@@ -2228,7 +2278,7 @@ if (length(all_enrich) >= 2) {
 
   mat_e <- as.matrix(enr_wide[, -1])
   rownames(mat_e) <- enr_wide$Pathway
-  mat_e <- mat_e[rowSums(mat_e > 1.3) >= 1, , drop = FALSE]   # FDR ≈ 0.05
+  mat_e <- mat_e[rowSums(mat_e > 1.3) >= 1, , drop = FALSE]   # p < 0.05 (uncorrected)
 
   if (nrow(mat_e) >= 2 && ncol(mat_e) >= 1) {
     df_melt <- enr_wide %>%
@@ -2242,7 +2292,8 @@ if (length(all_enrich) >= 2) {
       scale_fill_gradientn(
         colours = c("#F7FBFF","#DEEBF7","#9ECAE1","#3182BD","#08519C"),
         name    = expression(-log[10]~italic(P))) +
-      geom_text(aes(label = ifelse(nlp > 1.3,                                    sprintf("%.1f", nlp), "")),
+      geom_text(aes(label = ifelse(nlp > 1.3,
+                                    sprintf("%.1f", nlp), "")),
                 size = 2.4, colour = "white", fontface = "bold") +
       labs(x = "Comparison", y = NULL,
            title    = paste0("Enrichment Heatmap  [", ion_tag, "]"),
@@ -2286,7 +2337,8 @@ suppressPackageStartupMessages({
 })
 
 pal <- c("#E64B35","#4DBBD5","#00A087","#3C5488","#F39B7F",
-         "#8491B4","#91D1C2","#DC0000","#7E6148","#B09C85",         "#E18727","#0072B5","#20854E")
+         "#8491B4","#91D1C2","#DC0000","#7E6148","#B09C85",
+         "#E18727","#0072B5","#20854E")
 
 theme_nature <- function(base_size = 11) {
   theme_classic(base_size = base_size) %+replace%
@@ -2331,6 +2383,7 @@ X   <- X[, apply(X, 2, var) > 0]
 Y   <- factor(meta$group[match(rownames(X), meta$sample_id)])
 
 set.seed(2024)
+
 # ── Feature pre-selection by VIP or variance ───────────────────────────────
 vip_file <- list.files(file.path(out_dir, "oplsda"),
                         pattern = "_VIP_scores\\.csv$",
@@ -2374,7 +2427,8 @@ tryCatch({
 
 # 2) Gradient Boosting (GBM)
 tryCatch({
-  cat("Training GBM …\n")  if (requireNamespace("gbm", quietly = TRUE)) {
+  cat("Training GBM …\n")
+  if (requireNamespace("gbm", quietly = TRUE)) {
     gbm_m <- train(x = X_sel, y = Y, method = "gbm",
                    metric = "Accuracy", trControl = ctrl,
                    verbose = FALSE,
@@ -2418,6 +2472,7 @@ tryCatch({
     cat("  LASSO CV accuracy:", round(cv_mean, 3), "\n")
   }
 }, error = function(e) cat("LASSO failed:", conditionMessage(e), "\n"))
+
 # ── Feature importance (Random Forest) ───────────────────────────────────────
 if ("RF" %in% names(models_trained)) {
   imp_df <- data.frame(
@@ -2462,7 +2517,8 @@ if ("RF" %in% names(models_trained)) {
   if (length(top30_ids) >= 2) {
     mat_ml <- t(X_sel[, top30_ids])
     mat_ml <- t(scale(t(mat_ml)))
-    rl <- imp_df$label[match(rownames(mat_ml), imp_df$feature_id)]    rl[is.na(rl)] <- rownames(mat_ml)[is.na(rl)]
+    rl <- imp_df$label[match(rownames(mat_ml), imp_df$feature_id)]
+    rl[is.na(rl)] <- rownames(mat_ml)[is.na(rl)]
 
     col_ann_ml <- HeatmapAnnotation(
       Group = meta$group[match(colnames(mat_ml), meta$sample_id)],
@@ -2506,7 +2562,8 @@ if (nrow(perf) >= 1) {
     labs(x = NULL, y = "CV Accuracy",
          title    = paste0("Model Performance — CV Accuracy  [", ion_tag, "]"),
          subtitle = "5-fold cross-validation") +
-    theme_nature() + theme(legend.position = "none")  ggsave(file.path(fig_dir, "ML_model_comparison.pdf"),
+    theme_nature() + theme(legend.position = "none")
+  ggsave(file.path(fig_dir, "ML_model_comparison.pdf"),
          pl, width = 6, height = 5, dpi = 300)
 }
 
@@ -2550,7 +2607,8 @@ if ("RF" %in% names(models_trained)) {
   }, error = function(e) cat("ROC failed:", conditionMessage(e), "\n"))
 }
 
-# ── Confusion matrix tile plot ────────────────────────────────────────────────if ("RF" %in% names(models_trained)) {
+# ── Confusion matrix tile plot ────────────────────────────────────────────────
+if ("RF" %in% names(models_trained)) {
   tryCatch({
     pred_all <- models_trained$RF$pred
     cm       <- table(pred_all$pred, pred_all$obs)
@@ -2594,7 +2652,8 @@ run_integrated_figure() {
     log_step "⑫ Composite publication figure  [$CURRENT_ION_MODE]"
 
     cat > "$TEMP_DIR/composite_figure.R" << 'REOF'
-# ══════════════════════════════════════════════════════════════════════════════# Composite main figure  —  Nature / Science / Cell layout
+# ══════════════════════════════════════════════════════════════════════════════
+# Composite main figure  —  Nature / Science / Cell layout
 # Panels: a PCA · b Volcano · c OPLS-DA VIP · d Enrichment bubble ·
 #         e ML importance · f Model comparison / ROC
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2638,7 +2697,8 @@ ft        <- read.csv(file.path(out_dir, "normalised",
                        stringsAsFactors = FALSE)
 
 blank <- ggplot() + theme_void() +
-  annotate("text", x=0.5, y=0.5, label="(data unavailable)", size=3,           colour="grey60")
+  annotate("text", x=0.5, y=0.5, label="(data unavailable)", size=3,
+           colour="grey60")
 
 # ── Panel a: PCA ─────────────────────────────────────────────────────────────
 sample_cols <- meta$sample_id[meta$sample_id %in% colnames(ft)]
@@ -2682,7 +2742,8 @@ if (length(diff_files) > 0) {
     arrange(padj) %>% head(8)
   pB <- ggplot(res, aes(log2FC, nlp, colour=status)) +
     geom_point(alpha=0.4, size=0.9) +
-    geom_point(data=top_v, size=1.8) +    geom_text_repel(data=top_v, aes(label=label), size=1.8,
+    geom_point(data=top_v, size=1.8) +
+    geom_text_repel(data=top_v, aes(label=label), size=1.8,
                     max.overlaps=12, segment.size=0.2, colour="grey20") +
     scale_colour_manual(values=c("Down"="#3C5488","NS"="#C8C8C8",
                                   "Up"="#E64B35")) +
@@ -2726,7 +2787,8 @@ if (length(enr_files) > 0) {
     geom_point(aes(size=Count, colour=nlp)) +
     scale_colour_gradientn(
       colours=c("#FFF5F0","#FC9272","#E64B35","#A50F15"),
-      name=expression(-log[10]~P)) +    scale_size_continuous(range=c(2,7), name="Count") +
+      name=expression(-log[10]~P)) +
+    scale_size_continuous(range=c(2,7), name="Count") +
     labs(x="Rich Factor", y=NULL,
          title=paste0("d   Enrichment  [", ion_tag, "]")) +
     theme_comp()
@@ -2770,7 +2832,8 @@ if (file.exists(perf_path)) {
 
 # ── Assemble 3 × 2 composite ──────────────────────────────────────────────────
 top_row    <- plot_grid(pA, pB, ncol=2, align="hv",
-                         rel_widths=c(1.1, 1))mid_row    <- plot_grid(pC, pD, ncol=2, align="hv")
+                         rel_widths=c(1.1, 1))
+mid_row    <- plot_grid(pC, pD, ncol=2, align="hv")
 bottom_row <- plot_grid(pE, pF, ncol=2, align="hv",
                          rel_widths=c(1.2, 0.8))
 
@@ -2814,7 +2877,8 @@ check_dependencies() {
                   ComplexHeatmap circlize cowplot RColorBrewer scales tidyr
                   caret randomForest pROC gbm kernlab glmnet)
     for pkg in "${r_pkgs[@]}"; do
-        if ! Rscript -e "library($pkg)" &>/dev/null 2>&1; then            log_warn "R package missing: $pkg"
+        if ! Rscript -e "library($pkg)" &>/dev/null 2>&1; then
+            log_warn "R package missing: $pkg"
             missing=1
         fi
     done
@@ -2858,7 +2922,8 @@ INSTALL
 # ═══════════════════════════════════════════════════════════════════════════════
 
 run_ion_mode_pipeline() {
-    local mode="$1"    local label
+    local mode="$1"
+    local label
     [[ "$mode" == "pos" ]] && label="POSITIVE  (ESI+)" || label="NEGATIVE  (ESI−)"
 
     echo ""
@@ -2903,6 +2968,7 @@ generate_report() {
 ║  FUNGAL METABOLOMICS ANALYSIS REPORT  v4.0                                 ║
 ║  Pipeline date: $(date '+%Y-%m-%d %H:%M:%S')                               ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
+
 CONFIGURATION
   Raw data dir    : $RAW_DIR
   Spectral DBs    : $DB_DIR
@@ -2946,7 +3012,8 @@ OUTPUT TREE  ($BASE_OUTPUT_DIR/)
 PUBLICATION FIGURES  (per mode)
   PCA_metabolomics.pdf          PCA_PC1xPC3.pdf
   PCA_scree.pdf                 PCA_loadings.pdf
-  OPLSDA_score_*.pdf            OPLSDA_Splot_*.pdf  OPLSDA_permutation_*.pdf      OPLSDA_VIP_bar_*.pdf
+  OPLSDA_score_*.pdf            OPLSDA_Splot_*.pdf
+  OPLSDA_permutation_*.pdf      OPLSDA_VIP_bar_*.pdf
   volcano_metab_*.pdf           heatmap_metab_*.pdf
   boxplot_panel_*.pdf           metabolite_class_donut.pdf
   enrichment_bubble_*.pdf       enrichment_lollipop_*.pdf
@@ -2990,7 +3057,8 @@ main() {
     echo -e "${PURPLE}║   FUNGAL  METABOLOMICS  ANALYSIS  PIPELINE   v4.1                  ║${NC}"
     echo -e "${PURPLE}║   Dual Ion-Mode · mzML-native · .wiff/wiff2 auto-convert            ║${NC}"
     echo -e "${PURPLE}║   Nature / Science / Cell publication figures                       ║${NC}"
-    echo -e "${PURPLE}╚══════════════════════════════════════════════════════════════════════╝${NC}"    echo ""
+    echo -e "${PURPLE}╚══════════════════════════════════════════════════════════════════════╝${NC}"
+    echo ""
 
     if [[ -n "$RUN_STEP" ]]; then
         log_info "Running single step: $RUN_STEP"

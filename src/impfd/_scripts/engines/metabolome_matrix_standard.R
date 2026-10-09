@@ -42,7 +42,8 @@ dir.create(tbl_dir, recursive = TRUE, showWarnings = FALSE)
 # --- 1. Install / load packages ---------------------------------------------
 required_pkgs <- c(
   "tidyverse", "ggplot2", "ggrepel", "pheatmap", "RColorBrewer",
-  "ropls", "randomForest", "caret", "pROC",  "ggalluvial", "scales", "reshape2", "jsonlite", "httr",
+  "ropls", "randomForest", "caret", "pROC",
+  "ggalluvial", "scales", "reshape2", "jsonlite", "httr",
   "patchwork", "FactoMineR", "factoextra", "ComplexHeatmap",
   "circlize", "grid", "gridExtra", "viridis", "stringr"
 )
@@ -86,7 +87,8 @@ theme_pub <- theme_minimal(base_size = 12, base_family = "sans") +
     plot.subtitle    = element_text(size = 10, hjust = 0.5, color = "grey40"),
     axis.title       = element_text(face = "bold", size = 11),
     axis.text        = element_text(size = 9, color = "grey20"),
-    legend.title     = element_text(face = "bold", size = 10),    legend.text      = element_text(size = 9),
+    legend.title     = element_text(face = "bold", size = 10),
+    legend.text      = element_text(size = 9),
     panel.grid.minor = element_blank(),
     panel.grid.major = element_line(colour = "grey92", linewidth = 0.3),
     strip.text       = element_text(face = "bold", size = 10),
@@ -130,7 +132,8 @@ log_mat <- log2(norm_mat)
 row_means <- rowMeans(log_mat, na.rm = TRUE)
 row_sds   <- apply(log_mat, 1, sd, na.rm = TRUE)
 row_sds[row_sds == 0] <- 1
-scaled_mat <- (log_mat - row_means) / row_sdsX <- t(scaled_mat)
+scaled_mat <- (log_mat - row_means) / row_sds
+X <- t(scaled_mat)
 
 # ============================================================================
 # A.  PCA
@@ -174,7 +177,8 @@ top_load <- head(loadings_df, 20) %>%
   mutate(Label = fmt_lbl(Metabolite, width = 42))
 
 p_loading <- ggplot(top_load,
-  aes(x = reorder(Label, Importance), y = Importance)) +  geom_col(fill = "#4DBBD5", width = 0.65) +
+  aes(x = reorder(Label, Importance), y = Importance)) +
+  geom_col(fill = "#4DBBD5", width = 0.65) +
   coord_flip() +
   scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
   labs(title = "PCA Top 20 Loading Metabolites", x = NULL, y = "Loading Magnitude") +
@@ -218,6 +222,7 @@ run_oplsda <- function(X_sub, y_sub, label, fig_dir, group_colors) {
     vip_vals <- getVipVn(model)
     vip_df <- data.frame(Metabolite = names(vip_vals), VIP = vip_vals) %>%
       arrange(desc(VIP))
+
     vip_top <- head(vip_df, 30) %>% mutate(Label = fmt_lbl(Metabolite, width = 42))
     p_vip <- ggplot(vip_top, aes(x = reorder(Label, VIP), y = VIP)) +
       geom_col(aes(fill = VIP > 1), width = 0.65, show.legend = FALSE) +
@@ -262,7 +267,8 @@ run_oplsda <- function(X_sub, y_sub, label, fig_dir, group_colors) {
     return(list(model = model, vip = vip_df))
   }, error = function(e) {
     cat("   [WARN] OPLS-DA failed for", label, ":", e$message, "\n")
-    return(NULL)  })
+    return(NULL)
+  })
 }
 
 oplsda_results <- list()
@@ -306,6 +312,7 @@ for (i in seq_len(n_groups - 1)) {
   sig_cols <- c("Significant" = "#E64B35", "p < 0.05 only" = "#F39B7F", "NS" = "grey75")
   top_label <- de_df %>% filter(Significance == "Significant") %>%
     arrange(padj) %>% head(15)
+
   p_vol <- ggplot(de_df, aes(log2FC, -log10(padj), colour = Significance)) +
     geom_point(alpha = 0.7, size = 1.8) +
     scale_colour_manual(values = sig_cols) +
@@ -324,9 +331,16 @@ write.csv(de_combined, file.path(tbl_dir, "differential_metabolites.csv"), row.n
 # --- Heatmap ----------------------------------------------------------------
 sig_metabs <- de_combined %>% filter(padj < 0.05, abs(log2FC) >= 1) %>%
   pull(Metabolite) %>% unique()
-if (length(sig_metabs) < 10) {
+# Fewer than 10 significant metabolites: fall back to the 50 most variable
+# metabolites. These are NOT significant hits, and the heatmap title below
+# is switched to "Top Variable Metabolites" so the figure is not mislabelled.
+n_sig_metabs <- length(sig_metabs)
+top50_fallback <- n_sig_metabs < 10
+if (top50_fallback) {
   var_order <- order(apply(scaled_mat, 1, var), decreasing = TRUE)
   sig_metabs <- meta_ids[var_order[1:min(50, nrow(scaled_mat))]]
+  cat(sprintf("   [INFO] Only %d significant metabolites (< 10) - heatmap shows the top-50 most variable metabolites, which are NOT significant hits.\n",
+              n_sig_metabs))
 }
 heat_data <- scaled_mat[meta_ids %in% sig_metabs, , drop = FALSE]
 heat_data <- heat_data[head(order(apply(heat_data, 1, var), decreasing = TRUE), 50), , drop = FALSE]
@@ -336,6 +350,14 @@ col_ann <- data.frame(Group = group_factor); rownames(col_ann) <- sample_names
 ann_colors <- list(Group = group_colors)
 heat_col <- colorRamp2(c(-2, 0, 2), c(pal_gradient_low, pal_gradient_mid, pal_gradient_high))
 
+# Honest title: only claim "Differential Metabolites" when the displayed set
+# really is the significant set; otherwise label the top-50 variance fallback.
+heat_title <- if (top50_fallback) {
+  "Top Variable Metabolites"
+} else {
+  "Hierarchical Clustering Heatmap of Differential Metabolites"
+}
+
 pdf(file.path(fig_dir, "08_Heatmap_top_metabolites.pdf"), width = 12, height = 13)
 ht <- Heatmap(heat_data, name = "Z-score", col = heat_col,
   top_annotation = HeatmapAnnotation(Group = col_ann$Group, col = ann_colors),
@@ -343,15 +365,19 @@ ht <- Heatmap(heat_data, name = "Z-score", col = heat_col,
   row_names_gp = gpar(fontsize = 6),
   clustering_distance_rows = "euclidean", clustering_method_rows = "ward.D2",
   clustering_distance_columns = "euclidean", clustering_method_columns = "ward.D2",
-  column_title = "Hierarchical Clustering Heatmap of Differential Metabolites",
+  column_title = heat_title,
   column_title_gp = gpar(fontsize = 13, fontface = "bold"))
 draw(ht); dev.off()
 png(file.path(fig_dir, "08_Heatmap_top_metabolites.png"), width = 12, height = 13, units = "in", res = 600)
 draw(ht); dev.off()
 
 # ============================================================================
-# D.  Random Forest  [FIXED: no label truncation]# ============================================================================
+# D.  Random Forest  [FIXED: no label truncation]
+# ============================================================================
 cat(">> Random Forest analysis\n")
+# Fixed seed: the random forest's bootstrap draws are stochastic but operate on
+# REAL input data (this is not a synthetic-data fallback), so a fixed seed is
+# kept for reproducibility.
 set.seed(42)
 rf_data <- data.frame(Group = group_factor, X, check.names = TRUE)
 colnames(rf_data)[-1] <- make.names(meta_ids)
@@ -394,7 +420,8 @@ if (!file.exists(sankey_file)) {
   cat("   [INFO] sankey file '", sankey_file, "' not found - skipping KEGG step.\n", sep = "")
 } else {
   raw_lines <- readLines(sankey_file, warn = FALSE)
-  raw_lines <- trimws(raw_lines)  # Skip header row and filter invalid entries
+  raw_lines <- trimws(raw_lines)
+  # Skip header row and filter invalid entries
   raw_lines <- raw_lines[nchar(raw_lines) > 0 & !startsWith(raw_lines, "#")]
   raw_lines <- raw_lines[raw_lines != "INCHIKEY"]
   raw_lines <- raw_lines[tolower(raw_lines) != "null"]
@@ -438,7 +465,8 @@ if (!file.exists(sankey_file)) {
               out$Formula <- p$MolecularFormula %||% NA_character_
             }
           }
-        } else if (status_code(r1) == 429) {          # Rate-limited: back off and retry
+        } else if (status_code(r1) == 429) {
+          # Rate-limited: back off and retry
           message(sprintf("   [RATE-LIMIT] %s (attempt %d/%d)", ik, attempt, max_retries))
           Sys.sleep(sleep_base * 2^(attempt - 1))
           next
@@ -482,7 +510,8 @@ if (!file.exists(sankey_file)) {
         if (status_code(r) == 200) {
           j <- content(r, as = "parsed")
           ids <- unlist(j$InformationList$Information[[1]]$RegistryID)
-          kegg <- grep("^C\\d{5}$", ids, value = TRUE)          if (length(kegg) > 0) return(kegg[1])
+          kegg <- grep("^C\\d{5}$", ids, value = TRUE)
+          if (length(kegg) > 0) return(kegg[1])
         } else if (status_code(r) == 429) {
           message(sprintf("   [RATE-LIMIT] CID %s (attempt %d/%d)", cid, attempt, max_retries))
           Sys.sleep(sleep_base * 2^(attempt - 1))
@@ -526,7 +555,8 @@ if (!file.exists(sankey_file)) {
     for (j in seq_along(kegg_ids)) {
       kid <- kegg_ids[j]
       if (j %% 10 == 0 || j == n_kegg)
-        cat(sprintf("\r   ... %d/%d (%.0f%%)", j, n_kegg, j/n_kegg*100))      tryCatch({
+        cat(sprintf("\r   ... %d/%d (%.0f%%)", j, n_kegg, j/n_kegg*100))
+      tryCatch({
         url <- paste0("https://rest.kegg.jp/link/pathway/cpd:", kid)
         r <- GET(url, timeout(30))
         if (status_code(r) == 200) {
@@ -570,7 +600,8 @@ if (!file.exists(sankey_file)) {
           Sys.sleep(0.3)
         }, error = function(e) message(sprintf("   [ERR] KEGG get %s: %s", pw, e$message)))
       }
-      cat("\n")      pw_long$PathwayName <- unlist(pw_names[pw_long$Pathway])
+      cat("\n")
+      pw_long$PathwayName <- unlist(pw_names[pw_long$Pathway])
       pw_long <- pw_long[!is.na(pw_long$PathwayName), ]
 
       # Attach metabolite display name
@@ -615,6 +646,7 @@ if (!file.exists(sankey_file)) {
               plot.margin = unit(c(10, 20, 10, 10), "pt"))
       ggsave(file.path(fig_dir, "11_KEGG_enrichment_bar.pdf"), p_enrich, width = 11, height = 8)
       ggsave(file.path(fig_dir, "11_KEGG_enrichment_bar.png"), p_enrich, width = 11, height = 8, dpi = 600)
+
       # ---- Sankey: Metabolite | KEGG ID | Pathway ----
       top_pathways <- enrich_df$PathwayName[1:min(15, nrow(enrich_df))]
       sankey_sub <- pw_long %>%
@@ -658,7 +690,8 @@ if (!file.exists(sankey_file)) {
 # ============================================================================
 # F.  Summary
 # ============================================================================
-cat("\n========================================\n")cat("  Analysis complete!\n")
+cat("\n========================================\n")
+cat("  Analysis complete!\n")
 cat("  Figures  ->", fig_dir, "\n")
 cat("  Tables   ->", tbl_dir, "\n")
 cat("========================================\n")

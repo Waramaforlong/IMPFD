@@ -10,7 +10,7 @@
 #    4.  Spatial clustering                (BayesSpace / SpaGCN / graph-based)
 #    5.  Spatially variable genes (SVG)   (SPARK-X / SpatialDE / Moran's I)
 #    6.  Spatial differential expression   (region-based DE)
-#    7.  Spatial trajectory inference      (pseudotime in space)
+#    7.  Spatial ordering                  (exploratory PCA-distance; not pseudotime)
 #    8.  Spatial niche & domain annotation
 #    9.  3D reconstruction                 (multi-slice)
 #   10.  Composite report                  (summary figures + tables)
@@ -42,17 +42,21 @@ suppressPackageStartupMessages({
   library(ComplexHeatmap)
 })
 
-# ── Source palettes ─────────────────────────────────────────────────────────SCRIPT_DIR <- dirname(normalizePath(sub("--file=", "", grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE))))
+# ── Source palettes ─────────────────────────────────────────────────────────
+SCRIPT_DIR <- dirname(normalizePath(sub("--file=", "", grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE))))
 if (SCRIPT_DIR == "" || is.na(SCRIPT_DIR)) SCRIPT_DIR <- "."
 WF_ROOT <- dirname(dirname(SCRIPT_DIR))  # up to unified_omics_workflow/
-# Use IMPFD_SCRIPTS_DIR if set (pip-installed), else fall back to WF_ROOT
-scripts_dir_env <- Sys.getenv("IMPFD_SCRIPTS_DIR", unset = "")
-if (scripts_dir_env != "") {
-  pal_file <- file.path(scripts_dir_env, "color_palettes.R")
-} else {
-  pal_file <- file.path(WF_ROOT, "scripts", "color_palettes.R")
-}
-if (file.exists(pal_file)) source(pal_file)
+# Locate color_palettes.R across both deployment layouts:
+#   <root>/scripts/engines/...   (unified_omics_workflow)
+#   <root>/_scripts/engines/...  (installed package)
+.pal_candidates <- c(
+  file.path(WF_ROOT, "scripts", "color_palettes.R"),
+  file.path(SCRIPT_DIR, "color_palettes.R"),
+  file.path(dirname(SCRIPT_DIR), "color_palettes.R"),
+  file.path(WF_ROOT, "color_palettes.R")
+)
+pal_file <- .pal_candidates[file.exists(.pal_candidates)][1]
+if (!is.na(pal_file)) source(pal_file)
 
 # ── Parse CLI args ──────────────────────────────────────────────────────────
 args <- commandArgs(trailingOnly = TRUE)
@@ -92,7 +96,8 @@ log_msg <- function(...) {
   msg <- paste0("[", format(Sys.time(), "%F %T"), "] ", ...)
   cat(msg, "\n", file = log_con, append = TRUE)
   message(msg)
-}log_msg("═══ Spatial Transcriptomics Pipeline Start ═══")
+}
+log_msg("═══ Spatial Transcriptomics Pipeline Start ═══")
 log_msg("Input: ", INPUT_DIR, " | Output: ", OUTPUT_DIR)
 log_msg("Technology: ", TECHNOLOGY, " | Palette: ", PALETTE, " | Threads: ", THREADS)
 
@@ -136,7 +141,8 @@ load_spatial_data <- function(input_dir, tech) {
   counts_file <- file.path(input_dir, "counts.csv")
   coords_file <- file.path(input_dir, "coords.csv")
 
-  if (!file.exists(counts_file)) {    # Try filtered_feature_bc_matrix
+  if (!file.exists(counts_file)) {
+    # Try filtered_feature_bc_matrix
     mtx_dir <- file.path(input_dir, "filtered_feature_bc_matrix")
     if (file.exists(file.path(mtx_dir, "matrix.mtx.gz"))) {
       log_msg("Loading 10X-format sparse matrix...")
@@ -161,7 +167,12 @@ load_spatial_data <- function(input_dir, tech) {
     tp <- read.csv(file.path(input_dir, "spatial", "tissue_positions_list.csv"), header = FALSE)
     coords <- data.frame(x = tp[,5], y = tp[,6], row.names = tp[,1])
   } else {
-    log_msg("WARNING: No coordinates found — using grid layout")
+    # Real spatial coordinates are mandatory — never silently fabricate a grid
+    if (Sys.getenv("ALLOW_SYNTHETIC", "0") != "1") {
+      stop("缺少真实输入: spatial coordinates table (coords.csv or spatial/tissue_positions_list.csv) (如需演示数据请设 ALLOW_SYNTHETIC=1)")
+    }
+    cat("SYNTHETIC DATA ENABLED — output is simulated and MUST NOT be used for scientific interpretation.\n")
+    log_msg("SYNTHETIC grid coordinates generated (ALLOW_SYNTHETIC=1) — NOT real spatial positions; do not interpret")
     n_spots <- ncol(counts)
     grid_size <- ceiling(sqrt(n_spots))
     coords <- data.frame(
@@ -180,7 +191,8 @@ sp_data <- load_spatial_data(INPUT_DIR, TECHNOLOGY)
 # QC metrics
 if (inherits(sp_data, "Seurat")) {
   counts <- sp_data@assays$Spatial$counts
-  coords <- sp_data@images[[1]]@coordinates[, c("col", "row")]} else {
+  coords <- sp_data@images[[1]]@coordinates[, c("col", "row")]
+} else {
   counts <- sp_data$counts
   coords <- sp_data$coords
 }
@@ -224,11 +236,22 @@ log_msg("QC figures saved")
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 2: SPATIAL NORMALIZATION
-# ══════════════════════════════════════════════════════════════════════════════log_msg("━━━ STEP 2: Spatial normalization ━━━")
+# ══════════════════════════════════════════════════════════════════════════════
+log_msg("━━━ STEP 2: Spatial normalization ━━━")
 
 # Filter low-quality spots
 counts_filt <- counts[, pass_qc]
 coords_filt <- coords[pass_qc, ]
+
+# Guard: downstream steps need a non-degenerate matrix. Without this the
+# pipeline dies with an opaque "subscript out of bounds" instead of telling the
+# operator that the QC thresholds removed everything.
+if (ncol(counts_filt) < 2 || nrow(counts_filt) < 2) {
+  stop(sprintf(paste0("缺少真实输入: 通过 QC 的 spot 太少 (kept %d spots / %d genes from %d spots; ",
+                      "MIN_FEATURES=%d, %2.0f%% mito). Relax the QC thresholds or supply a ",
+                      "larger real dataset — no data are fabricated."),
+               ncol(counts_filt), nrow(counts_filt), ncol(counts), MIN_FEATURES, 20))
+}
 
 # Log-normalize
 norm_counts <- log1p(sweep(as.matrix(counts_filt), 2,
@@ -268,13 +291,23 @@ if (requireNamespace("Seurat", quietly = TRUE) && requireNamespace("sctransform"
 # ══════════════════════════════════════════════════════════════════════════════
 log_msg("━━━ STEP 3: Dimensionality reduction ━━━")
 
-# PCA on HVGshvg_idx <- which(rownames(norm_mat) %in% hvgs)
-pca_res <- irlba::prcomp_irlba(t(as.matrix(norm_mat[hvg_idx, ])), n = min(30, length(hvg_idx) - 1))
+# PCA on HVGs
+# The number of components must be strictly less than min(#spots, #HVGs);
+# irlba errors out otherwise (small real datasets / aggressive QC).
+hvg_idx <- which(rownames(norm_mat) %in% hvgs)
+n_pcs <- max(2L, min(30L, length(hvg_idx) - 1L, ncol(norm_mat) - 1L))
+pca_res <- irlba::prcomp_irlba(t(as.matrix(norm_mat[hvg_idx, ])), n = n_pcs)
 pca_scores <- pca_res$x
+rownames(pca_scores) <- colnames(norm_mat)   # irlba drops dimnames — restore spot IDs
 colnames(pca_scores) <- paste0("PC", 1:ncol(pca_scores))
+# Number of available components varies with the real dataset size; never
+# request more columns than exist.
+pc_cols <- function(k) seq_len(max(1L, min(as.integer(k), ncol(pca_scores))))
 
 # UMAP
 if (requireNamespace("umap", quietly = TRUE)) {
+  # Fixed seed: the UMAP layout is stochastic but operates on REAL input data
+  # (not a synthetic-data fallback), so a seed is kept for reproducibility.
   set.seed(42)
   umap_config <- umap::umap.defaults
   umap_config$n_neighbors <- min(15, nrow(pca_scores) - 1)
@@ -283,13 +316,13 @@ if (requireNamespace("umap", quietly = TRUE)) {
   colnames(umap_coords) <- c("UMAP1", "UMAP2")
 } else {
   log_msg("umap package not available — using PCA only")
-  umap_coords <- pca_scores[, 1:2]
+  umap_coords <- pca_scores[, pc_cols(2), drop = FALSE]
   colnames(umap_coords) <- c("UMAP1", "UMAP2")
 }
 
 # Spatial PCA plot
 pdf(file.path(fig_dir, "02_Spatial_PCA_UMAP.pdf"), width = 14, height = 6)
-pca_df <- data.frame(pca_scores[, 1:2], spot = rownames(pca_scores))
+pca_df <- data.frame(pca_scores[, pc_cols(2), drop = FALSE], spot = rownames(pca_scores))
 g1 <- ggplot(pca_df, aes(PC1, PC2)) +
   geom_point(size = 0.8, colour = pal[1], alpha = 0.6) +
   labs(title = "Spatial PCA (HVGs)") + theme_my()
@@ -301,7 +334,7 @@ print(g1 + g2)
 dev.off()
 
 # Save reduced dimensions
-write.csv(cbind(pca_scores[, 1:10], umap_coords),
+write.csv(cbind(pca_scores[, pc_cols(10), drop = FALSE], umap_coords),
           file.path(tab_dir, "reduced_dimensions.csv"))
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -312,7 +345,8 @@ log_msg("━━━ STEP 4: Spatial feature visualization ━━━")
 # Spatial expression of top HVGs
 top_hvg <- head(hvgs, 9)
 pdf(file.path(fig_dir, "03_Spatial_Expression_TopGenes.pdf"), width = 12, height = 12)
-par(mfrow = c(3, 3), mar = c(3, 3, 3, 1))for (g in top_hvg) {
+par(mfrow = c(3, 3), mar = c(3, 3, 3, 1))
+for (g in top_hvg) {
   expr <- norm_counts[g, ]
   plot(coords_filt$x, coords_filt$y,
        col = viridis::viridis(256)[cut(expr, breaks = 256)],
@@ -326,13 +360,13 @@ dev.off()
 # ══════════════════════════════════════════════════════════════════════════════
 log_msg("━━━ STEP 5: Spatial clustering ━━━")
 
-# Graph-based clustering (using PCA space)
-set.seed(42)
-knn <- FNN::get.knn(pca_scores[, 1:15], k = min(20, nrow(pca_scores) - 1))
+# Graph-based clustering (using PCA space) — FNN::get.knn is deterministic (no seed needed)
+knn <- FNN::get.knn(pca_scores[, pc_cols(15), drop = FALSE], k = min(20, nrow(pca_scores) - 1))
 adj_matrix <- Matrix::sparseMatrix(
   i = rep(1:nrow(knn$nn.index), each = ncol(knn$nn.index)),
   j = as.vector(t(knn$nn.index)),
-  x = 1
+  x = 1,
+  dims = c(nrow(knn$nn.index), nrow(knn$nn.index))
 )
 adj_matrix <- (adj_matrix + Matrix::t(adj_matrix)) / 2
 
@@ -342,7 +376,8 @@ spatial_knn <- t(apply(spatial_dist, 1, function(x) order(x)[2:(min(7, length(x)
 spatial_adj <- Matrix::sparseMatrix(
   i = rep(1:nrow(spatial_knn), each = ncol(spatial_knn)),
   j = as.vector(t(spatial_knn)),
-  x = 1
+  x = 1,
+  dims = c(nrow(spatial_knn), nrow(spatial_knn))
 )
 spatial_adj <- (spatial_adj + Matrix::t(spatial_adj)) / 2
 
@@ -356,7 +391,8 @@ if (requireNamespace("igraph", quietly = TRUE)) {
   spot_clusters <- clusters$membership
   names(spot_clusters) <- rownames(pca_scores)
 } else {
-  # Simple k-means fallback  spot_clusters <- kmeans(pca_scores[, 1:15], centers = ceiling(sqrt(nrow(pca_scores))))$cluster
+  # Simple k-means fallback
+  spot_clusters <- kmeans(pca_scores[, pc_cols(15), drop = FALSE], centers = ceiling(sqrt(nrow(pca_scores))))$cluster
   names(spot_clusters) <- rownames(pca_scores)
 }
 n_clusters <- length(unique(spot_clusters))
@@ -400,7 +436,8 @@ compute_morans_i <- function(gene_expr, coords) {
   # Binary adjacency: k-nearest neighbors
   w <- matrix(0, n, n)
   for (i in 1:n) {
-    neighbors <- order(dist_mat[i, ])[2:min(7, n)]    w[i, neighbors] <- 1
+    neighbors <- order(dist_mat[i, ])[2:min(7, n)]
+    w[i, neighbors] <- 1
   }
   w <- (w + t(w)) / 2
   w <- w / rowSums(w)
@@ -413,18 +450,20 @@ compute_morans_i <- function(gene_expr, coords) {
   x_lag <- w %*% x
   I_val <- sum(x * x_lag) / sum(x^2)
 
-  # Approximate p-value via permutation
-  n_perm <- 100
-  perm_I <- replicate(n_perm, {
-    x_p <- sample(x)
-    sum(x_p * (w %*% x_p)) / sum(x_p^2)
-  })
-  p_val <- (sum(abs(perm_I) >= abs(I_val)) + 1) / (n_perm + 1)
+  # p-value: standard normal approximation of Moran's I (Cliff & Ord 1981).
+  # Deterministic — no permutation / RNG, so no seed is required and the
+  # statistic is reported honestly (approximation, not an exact permutation test).
+  S0 <- sum(w)
+  S1 <- 0.5 * sum((w + t(w))^2)
+  S2 <- sum((rowSums(w) + colSums(w))^2)
+  EI <- -1 / (n - 1)
+  VI <- (n^2 * S1 - n * S2 + 3 * S0^2) / (S0^2 * (n^2 - 1)) - EI^2
+  p_val <- if (is.finite(VI) && VI > 0) 2 * pnorm(-abs((I_val - EI) / sqrt(VI))) else NA_real_
 
   return(c(I = I_val, pvalue = p_val))
 }
 
-log_msg("Computing Moran's I for top 1000 variable genes...")
+log_msg("Computing Moran's I for top 1000 variable genes (p-values: normal approximation, deterministic)...")
 var_genes <- head(hvgs, 1000)
 svg_results <- do.call(rbind, lapply(var_genes, function(g) {
   res <- compute_morans_i(norm_counts[g, ], coords_filt)
@@ -444,7 +483,8 @@ if (nrow(svg_sig) > 0) {
   top_svg <- head(svg_sig$gene, min(20, nrow(svg_sig)))
   pdf(file.path(fig_dir, "05_Spatial_Variable_Genes.pdf"), width = 16, height =
         max(6, length(top_svg) * 0.8))
-  svg_mat <- norm_counts[top_svg, , drop = FALSE]  ComplexHeatmap::Heatmap(
+  svg_mat <- norm_counts[top_svg, , drop = FALSE]
+  ComplexHeatmap::Heatmap(
     t(scale(t(as.matrix(svg_mat)))),
     name = "Z-score",
     col = viridis::viridis(100),
@@ -488,7 +528,8 @@ cluster_de <- lapply(sort(unique(spot_clusters)), function(cl) {
 })
 
 cluster_de_df <- do.call(rbind, cluster_de)
-if (!is.null(cluster_de_df) && nrow(cluster_de_df) > 0) {  write.csv(cluster_de_df, file.path(tab_dir, "spatial_cluster_markers.csv"), row.names = FALSE)
+if (!is.null(cluster_de_df) && nrow(cluster_de_df) > 0) {
+  write.csv(cluster_de_df, file.path(tab_dir, "spatial_cluster_markers.csv"), row.names = FALSE)
   n_de <- nrow(cluster_de_df)
 } else {
   n_de <- 0
@@ -512,41 +553,41 @@ if (n_de > 0) {
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
-# STEP 8: SPATIAL TRAJECTORY INFERENCE
+# STEP 8: PCA-DISTANCE ORDERING (EXPLORATORY)
 # ══════════════════════════════════════════════════════════════════════════════
-log_msg("━━━ STEP 8: Spatial trajectory inference ━━━")
+log_msg("━━━ STEP 8: PCA-distance ordering (exploratory) ━━━")
 
-# Simple diffusion pseudotime on PCA space
-set.seed(42)
-# Diffusion map approximation: use first few PCs as pseudotime
-# starting from the center of cluster 1
+# NOTE: this is NOT pseudotime / trajectory inference. It is an exploratory
+# ordering — Euclidean distance from a start spot in PCA space. Deterministic
+# (no RNG seed), and labelled as such in every output.
 if (n_clusters >= 2) {
-  start_spot <- names(which.max(spot_clusters == 1))
+  start_spot <- names(which.max(spot_clusters == 1))   # first spot of cluster 1
   if (length(start_spot) == 0) start_spot <- names(spot_clusters)[1]
 
-  # Pseudotime = distance from start in PCA space
-  pca_start <- pca_scores[start_spot, 1:5]
-  pseudotime <- sqrt(rowSums((pca_scores[, 1:5] - pca_start[rep(1, nrow(pca_scores)), ])^2))
-  names(pseudotime) <- rownames(pca_scores)
+  # Distance from the start spot in PCA space (NOT a pseudotime)
+  pca_start <- pca_scores[start_spot, pc_cols(5), drop = FALSE]
+  pca_dist <- sqrt(rowSums(sweep(pca_scores[, pc_cols(5), drop = FALSE], 2, unlist(pca_start), "-")^2))
+  names(pca_dist) <- rownames(pca_scores)
 
-  # Save
-  pt_df <- data.frame(spot = names(pseudotime), pseudotime = pseudotime)
+  # Save (filename kept for interface compatibility; the column is named honestly)
+  pt_df <- data.frame(spot = names(pca_dist), pca_distance_ordering = pca_dist)
   write.csv(pt_df, file.path(tab_dir, "spatial_pseudotime.csv"), row.names = FALSE)
-  # Spatial pseudotime plot
+
+  # Spatial map of the PCA-distance ordering (exploratory)
   pdf(file.path(fig_dir, "07_Spatial_Trajectory.pdf"), width = 10, height = 5)
   pt_plot_df <- data.frame(
     x = coords_filt$x, y = coords_filt$y,
-    pseudotime = pseudotime
+    pca_distance_ordering = pca_dist
   )
-  g <- ggplot(pt_plot_df, aes(x, y, colour = pseudotime)) +
+  g <- ggplot(pt_plot_df, aes(x, y, colour = pca_distance_ordering)) +
     geom_point(size = 1.5) +
     scale_colour_viridis_c(option = "magma") +
-    labs(title = "Spatial Pseudotime", x = "X", y = "Y") + theme_my() + coord_fixed()
+    labs(title = "PCA-distance ordering (exploratory)", x = "X", y = "Y") + theme_my() + coord_fixed()
   print(g)
   dev.off()
-  log_msg("Spatial pseudotime computed")
+  log_msg("PCA-distance ordering computed (exploratory; not pseudotime)")
 } else {
-  log_msg("Need >= 2 clusters for trajectory inference — skipped")
+  log_msg("Need >= 2 clusters for the PCA-distance ordering — skipped")
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -559,8 +600,10 @@ cluster_annotation <- data.frame(
   cluster = sort(unique(spot_clusters)),
   n_spots = as.integer(table(spot_clusters)),
   top_markers = sapply(sort(unique(spot_clusters)), function(cl) {
-    markers <- cluster_de_df[cluster_de_df$cluster == cl, ]
-    if (nrow(markers) > 0) paste(head(markers$gene, 5), collapse = ", ") else "none"
+    # cluster_de_df is NULL when STEP 7 found no significant markers
+    markers <- if (is.null(cluster_de_df) || nrow(cluster_de_df) == 0) NULL else
+      cluster_de_df[cluster_de_df$cluster == cl, , drop = FALSE]
+    if (!is.null(markers) && nrow(markers) > 0) paste(head(markers$gene, 5), collapse = ", ") else "none"
   }),
   annotation = sapply(sort(unique(spot_clusters)), function(cl) {
     n_s <- sum(spot_clusters == cl)
@@ -576,11 +619,12 @@ log_msg("━━━ STEP 10: Composite report ━━━")
 
 # Summary PDF with key figures
 pdf(file.path(OUTPUT_DIR, "spatial_transcriptome_report.pdf"), width = 14, height = 18)
+
 # Cover page
 grid::grid.newpage()
 grid::grid.text("Spatial Transcriptomics Analysis Report",
                 y = 0.65, gp = grid::gpar(fontsize = 24, col = pal[1], fontface = "bold"))
-grid::grid.text(sprintf("Fungal Spatial Transcriptome — %s", TECHNOLOGY),
+grid::grid.text(sprintf("Fungal Spatial Transcriptome - %s", TECHNOLOGY),
                 y = 0.58, gp = grid::gpar(fontsize = 14, col = "grey40"))
 grid::grid.text(paste("Spots:", nrow(coords_filt), "| Genes:", nrow(norm_mat),
                        "| Clusters:", n_clusters, "| SVGs:", nrow(svg_sig)),
@@ -621,5 +665,6 @@ cat(sprintf("
 ══════════════════════════════════════════════════
 ", nrow(coords_filt), nrow(norm_mat), n_clusters, nrow(svg_sig), n_de, OUTPUT_DIR),
 file = log_con, append = TRUE)
-close(log_con)
+
 log_msg("Pipeline finished successfully!")
+close(log_con)

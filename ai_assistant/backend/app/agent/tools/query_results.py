@@ -1,7 +1,10 @@
-"""Tool: query_results — query pipeline results semantically.
+"""Tool: query_results — list the result files produced by past pipeline jobs.
 
-Searches across past job results to answer natural language questions
-about gene expression, metabolites, pathways, etc.
+This tool returns a *file inventory* (completed jobs, result categories, file
+counts) plus summary statistics only. It does NOT read or return data values.
+If the user asks for concrete numbers (e.g. "what is the expression of gene X?"),
+first locate the relevant file with this tool, then call get_file_content to
+read the actual file content.
 """
 
 from __future__ import annotations
@@ -15,20 +18,27 @@ def query_results(
     job_id: str | None = None,
     module: str | None = None,
 ) -> str:
-    """Query past pipeline results to answer specific questions.
+    """List the result files produced by completed pipeline jobs, with summary statistics.
 
-    Use this tool when the user asks ABOUT results (e.g., expression levels,
-    metabolite identities, pathway enrichment), not when they want to RUN
-    a new analysis.
+    Use this tool to find out WHICH result files exist for past analyses
+    (file names, categories, counts), not when the user wants to RUN a new
+    analysis. This tool does NOT return data values (no expression levels,
+    metabolite intensities or enrichment values). To answer questions about
+    concrete values, locate the file with this tool first, then call
+    get_file_content to read the real file content.
 
     Args:
-        query: Natural language question, e.g. "What is the expression of gene X?"
-            or "Show differential metabolites in stage C".
-        job_id: Optional specific job ID to query. If omitted, searches all jobs.
+        query: Natural language hint for context, e.g. "Which files does the
+            transcriptome run have?". (Currently not used for content
+            filtering; job selection is by job_id/module only.)
+        job_id: Optional specific job ID to look up. If omitted, lists the most
+            recent completed jobs.
         module: Optional filter: transcriptome, metabolome, integration.
 
     Returns:
-        Structured answer based on found results, or guidance if no results found.
+        An inventory of completed jobs and their result files (categories and
+        counts), or guidance if no results were found. Never returns the data
+        values themselves.
     """
     import asyncio
 
@@ -42,7 +52,8 @@ def query_results(
             # Find relevant jobs
             stmt = select(Job).where(Job.status == "completed")
             if job_id:
-                stmt = stmt.where(Job.id == job_id)            if module:
+                stmt = stmt.where(Job.id == job_id)
+            if module:
                 stmt = stmt.where(Job.module == module)
             stmt = stmt.order_by(Job.completed_at.desc()).limit(10)
 
@@ -86,16 +97,17 @@ def query_results(
                 lines.append("")
                 lines.append(f"📁 找到 {len(results)} 个结果文件 / Found {len(results)} result files")
                 # Group by category
-                categories: dict[str, int] = {}                for r in results:
+                categories: dict[str, int] = {}
+                for r in results:
                     cat = r.category or "other"
                     categories[cat] = categories.get(cat, 0) + 1
                 for cat, count in sorted(categories.items()):
                     lines.append(f"  • {cat}: {count} files")
 
             lines.append("")
-            lines.append("💡 要查看具体结果内容，告诉我你想看哪个文件，例如：")
-            lines.append('  "展示任务 xxx 的差异表达结果"')
-            lines.append('  "显示 PCA 图"')
+            lines.append("💡 本工具仅列出结果文件清单与统计信息，不返回文件中的具体数值。")
+            lines.append("   如需读取某个文件的实际内容，请使用 get_file_content 工具，例如：")
+            lines.append('  get_file_content(job_id="xxx", file_path="DE_results/....csv")')
 
             return "\n".join(lines)
 

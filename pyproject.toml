@@ -18,7 +18,7 @@ keywords = [
     "machine-learning", "pathway-analysis", "data-visualization",
 ]
 classifiers = [
-    "Development Status :: 5 - Production/Stable",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
@@ -71,4 +71,14 @@ impfd = "impfd.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"impfd._scripts" = ["**/*.R", "**/*.sh", "**/*.py", "**/*.txt"]
+# Ship every bundled engine script (top level and nested subdirectories such as
+# engines/ and engines/gene_families/) inside the wheel; scripts are data, not
+# importable modules, so they must be matched by glob patterns here.
+"impfd._scripts" = [
+    "*.R",
+    "*.sh",
+    "*.txt",
+    "**/*.R",
+    "**/*.sh",
+    "**/*.txt",
+]

@@ -42,7 +42,8 @@ from pathlib import Path
 try:
     from Bio import SeqIO
     from Bio.Seq import Seq
-    from Bio.SeqRecord import SeqRecordexcept ImportError:
+    from Bio.SeqRecord import SeqRecord
+except ImportError:
     sys.exit("ERROR: Biopython required.")
 
 try:
@@ -85,6 +86,7 @@ def run_cmd(cmd, logger, desc="", check=False):
     if result.returncode != 0:
         logger.warning("Non-zero exit for %s: %s", desc, result.stderr[:500])
     return result
+
 
 def tool_available(name):
     return subprocess.run(["which", name], capture_output=True).returncode == 0
@@ -130,7 +132,8 @@ def extract_single_copy_sequences(sco_tsv, proteome_dir, output_dir, logger):
         proteins_in_og = []
         for sp in sp_cols:
             if gene_to_og:
-                # Use assignments file                sp_genes = [g for g, og in gene_to_og.items()
+                # Use assignments file
+                sp_genes = [g for g, og in gene_to_og.items()
                            if og == og_id and protein_to_species.get(g) == sp]
             else:
                 sp_genes = []
@@ -175,6 +178,7 @@ def run_mafft_alignments(sco_dir, output_dir, cpus, logger):
     logger.info("Running MAFFT alignments...")
     aln_dir = os.path.join(output_dir, "alignments")
     os.makedirs(aln_dir, exist_ok=True)
+
     fasta_files = sorted(Path(sco_dir).glob("*.fasta"))
     n_done = 0
     for faa in fasta_files:
@@ -218,7 +222,8 @@ def trim_alignments(aln_dir, output_dir, gap_threshold=0.8, logger=None):
 
         SeqIO.write(trimmed, os.path.join(trim_dir, aln_file.name), "fasta")
 
-    n_trimmed = len(list(Path(trim_dir).glob("*.fasta")))    logger.info("Trimmed %d alignments.", n_trimmed)
+    n_trimmed = len(list(Path(trim_dir).glob("*.fasta")))
+    logger.info("Trimmed %d alignments.", n_trimmed)
     return trim_dir
 
 
@@ -262,7 +267,8 @@ def concatenate_supermatrix(trim_dir, output_dir, logger):
     part_file = os.path.join(output_dir, "partitions.nex")
     with open(part_file, "w") as fh:
         fh.write("#nexus\nbegin sets;\n")
-        for name, start, end in partitions:            fh.write(f"  charset {name} = {start}-{end};\n")
+        for name, start, end in partitions:
+            fh.write(f"  charset {name} = {start}-{end};\n")
         fh.write("end;\n")
 
     logger.info("Supermatrix: %d species × %d aa positions × %d partitions.",
@@ -306,7 +312,8 @@ def visualize_tree(treefile, output_dir, logger):
         _render_placeholder_tree(treefile, output_dir)
         return
 
-    logger.info("Rendering species tree with ete3...")    try:
+    logger.info("Rendering species tree with ete3...")
+    try:
         t = Tree(treefile)
         # Style
         ts = TreeStyle()
@@ -350,7 +357,8 @@ def _render_placeholder_tree(treefile, output_dir):
         with open(treefile) as fh:
             newick = fh.read().strip()
         fig, ax = plt.subplots(figsize=(12, 8))
-        ax.text(0.5, 0.5, f"Phylogenetic Tree\n({len(newick)} chars Newick)\nInstall ete3 for graphical rendering.",                ha="center", va="center", fontsize=14, transform=ax.transAxes)
+        ax.text(0.5, 0.5, f"Phylogenetic Tree\n({len(newick)} chars Newick)\nInstall ete3 for graphical rendering.",
+                ha="center", va="center", fontsize=14, transform=ax.transAxes)
         ax.set_axis_off()
         fig.savefig(os.path.join(output_dir, "species_tree.pdf"), dpi=150, bbox_inches="tight")
         plt.close(fig)
@@ -394,7 +402,8 @@ def gene_family_expansion_analysis(og_tsv, sp_names, sco_df, output_dir, logger)
     ax.bar([i + width/2 for i in x], contracted_vals, width, label="Contracted (<0.5× mean)",
            color=palette[1], edgecolor="#333333", linewidth=0.3)
     ax.set_xticks(x)
-    ax.set_xticklabels(species_list, rotation=30, ha="right", fontsize=8)    ax.set_ylabel("Number of Orthogroups")
+    ax.set_xticklabels(species_list, rotation=30, ha="right", fontsize=8)
+    ax.set_ylabel("Number of Orthogroups")
     ax.set_title("Gene Family Expansion and Contraction Across Basidiomycetes")
     ax.legend()
     fig.tight_layout()
@@ -438,7 +447,8 @@ def main():
             os.path.join(args.output_dir, "..", "orthogroups", "single_copy_orthologs.tsv"),
             os.path.join(args.output_dir, "single_copy_orthologs.tsv"),
         ]
-        for c in candidates:            if os.path.isfile(c):
+        for c in candidates:
+            if os.path.isfile(c):
                 args.single_copy_tsv = c
                 break
 

@@ -42,7 +42,8 @@ TOOLS = [
 TOOL_BY_NAME = {t.name: t for t in TOOLS}
 
 # ── Tool schemas for Ollama's native function calling ───────────────────────
-TOOL_SCHEMAS = [    {
+TOOL_SCHEMAS = [
+    {
         "type": "function",
         "function": {
             "name": "run_pipeline",
@@ -84,16 +85,17 @@ TOOL_SCHEMAS = [    {
         "type": "function",
         "function": {
             "name": "query_results",
-            "description": "Query past pipeline results. Use for questions ABOUT data (expression, metabolites, etc.).",
+            "description": "List result files and summary statistics of completed jobs. Does NOT return data values — use get_file_content to read specific contents.",
             "parameters": {
-                "type": "object",                "properties": {
+                "type": "object",
+                "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Natural language question about the data",
+                        "description": "Natural language hint, e.g. 'which files does the transcriptome run have?' (does not filter file contents)",
                     },
                     "job_id": {
                         "type": "string",
-                        "description": "Optional: specific job ID to query",
+                        "description": "Optional: specific job ID to list files for",
                     },
                     "module": {
                         "type": "string",
@@ -130,7 +132,8 @@ TOOL_SCHEMAS = [    {
                     },
                 },
                 "required": ["file_path"],
-            },        },
+            },
+        },
     },
     {
         "type": "function",
@@ -176,6 +179,7 @@ TOOL_SCHEMAS = [    {
     },
 ]
 
+
 class OmicsAgent:
     """AI agent that orchestrates natural language → tool calls → pipeline actions."""
 
@@ -219,6 +223,7 @@ class OmicsAgent:
 
             # Check for tool calls (Ollama native format or text-based)
             tool_calls = msg.get("tool_calls", [])
+
             if not tool_calls:
                 # Check if the LLM used a text-based tool call pattern
                 tool_name, tool_args = self._parse_text_tool_call(content)
@@ -261,8 +266,16 @@ class OmicsAgent:
                 # No tool calls — final answer
                 return content
 
-        # If we've used too many tool turns, return the last content
-        return messages[-1].get("content", "Sorry, I couldn't complete the request.")
+        # If we've used too many tool turns, return the last intermediate output
+        # with an explicit disclaimer: this is NOT a final conclusion.
+        last = messages[-1].get("content", "")
+        note = (
+            "（工具调用轮次已用尽，以下为中间输出，未形成最终结论）\n"
+            "(Tool-call turns exhausted — intermediate output only; no final "
+            "conclusion was reached.)"
+        )
+        return f"{note}\n\n{last}" if last else note
+
     async def chat_stream(
         self,
         user_message: str,
@@ -306,7 +319,8 @@ class OmicsAgent:
                     args = func_info.get("arguments", {})
                     if isinstance(args, str):
                         try:
-                            args = json.loads(args)                        except json.JSONDecodeError:
+                            args = json.loads(args)
+                        except json.JSONDecodeError:
                             args = {}
                     if name:
                         tool_calls_to_execute.append((name, args))
@@ -336,6 +350,15 @@ class OmicsAgent:
             if not tool_calls_made:
                 break  # final answer delivered
 
+        else:
+            # Tool-turn budget exhausted (loop finished without break): the last
+            # streamed content was intermediate tool output, not a conclusion.
+            yield (
+                "\n\n⚠️ （工具调用轮次已用尽，以上为中间输出，未形成最终结论）\n"
+                "(Tool-call turns exhausted — intermediate output only; no final "
+                "conclusion was reached.)\n"
+            )
+
     def _parse_text_tool_call(self, content: str) -> tuple[str | None, dict]:
         """Parse text-based tool calls from LLM output.
 
@@ -350,7 +373,8 @@ class OmicsAgent:
         if json_match:
             try:
                 data = json.loads(json_match.group(1))
-                if isinstance(data, dict) and "name" in data:                    return data["name"], data.get("arguments", {})
+                if isinstance(data, dict) and "name" in data:
+                    return data["name"], data.get("arguments", {})
             except json.JSONDecodeError:
                 pass
 

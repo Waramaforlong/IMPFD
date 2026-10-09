@@ -15,7 +15,18 @@ SCRIPT_DIR <- dirname(normalizePath(sub("--file=", "",
   grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE))))
 if (SCRIPT_DIR == "" || is.na(SCRIPT_DIR)) SCRIPT_DIR <- "."
 WF_ROOT <- dirname(dirname(SCRIPT_DIR))
-source(file.path(WF_ROOT, "scripts", "color_palettes.R"))
+# Locate color_palettes.R across both deployment layouts
+#   <root>/scripts/engines/...   (unified_omics_workflow)
+#   <root>/_scripts/engines/...  (installed package)
+.pal_candidates <- c(
+  file.path(WF_ROOT, "scripts", "color_palettes.R"),
+  file.path(SCRIPT_DIR, "color_palettes.R"),
+  file.path(dirname(SCRIPT_DIR), "color_palettes.R"),
+  file.path(WF_ROOT, "color_palettes.R")
+)
+.pal_file <- .pal_candidates[file.exists(.pal_candidates)][1]
+if (is.na(.pal_file)) stop("找不到 color_palettes.R (searched: ", paste(.pal_candidates, collapse = ", "), ")")
+source(.pal_file)
 
 args <- commandArgs(trailingOnly = TRUE)
 parse_arg <- function(args, flag, default = NULL) {
@@ -160,7 +171,7 @@ fetch_kegg_kgml <- function(pathway_id) {
 }
 
 parse_kgml_reactions <- function(kgml_file) {
-  """Extract reaction steps from KGML"""
+  # Extract reaction steps from KGML
   if (is.null(kgml_file) || !file.exists(kgml_file)) return(NULL)
 
   doc <- tryCatch(read_xml(kgml_file), error = function(e) NULL)

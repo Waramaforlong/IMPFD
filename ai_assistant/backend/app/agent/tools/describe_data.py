@@ -42,7 +42,8 @@ def describe_data(
         if files[:20]:
             lines.append("- 包含文件:")
             for f in sorted(files)[:20]:
-                size = f.stat().st_size                size_str = f"{size:,} B" if size < 1024 else f"{size/1024:.1f} KB" if size < 1024*1024 else f"{size/1024/1024:.1f} MB"
+                size = f.stat().st_size
+                size_str = f"{size:,} B" if size < 1024 else f"{size/1024:.1f} KB" if size < 1024*1024 else f"{size/1024/1024:.1f} MB"
                 lines.append(f"  • {f.name} ({size_str})")
             if len(files) > 20:
                 lines.append(f"  ... 还有 {len(files) - 20} 个文件")
@@ -86,7 +87,8 @@ def describe_data(
                 header = fh.readline().rstrip("\n")
                 sep = "\t" if "\t" in header else ","
                 cols = header.split(sep)
-                lines.append(f"- 列数 / Columns: {len(cols)}")                lines.append(f"- 列名: {', '.join(cols[:15])}")
+                lines.append(f"- 列数 / Columns: {len(cols)}")
+                lines.append(f"- 列名: {', '.join(cols[:15])}")
                 if len(cols) > 15:
                     lines.append(f"  ... 还有 {len(cols) - 15} 列")
 

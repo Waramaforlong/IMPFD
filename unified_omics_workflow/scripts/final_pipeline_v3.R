@@ -42,7 +42,8 @@ fmt_lbl <- function(x, w=35, mc=55) {
 }
 
 args <- commandArgs(trailingOnly=TRUE)
-pos_ft  <- args[1]; neg_ft  <- args[2]; pos_ann <- args[3]; neg_ann <- args[4]out_dir <- if (length(args)>=5) args[5] else "results_metabolome_v3/final_results_v3"
+pos_ft  <- args[1]; neg_ft  <- args[2]; pos_ann <- args[3]; neg_ann <- args[4]
+out_dir <- if (length(args)>=5) args[5] else "results_metabolome_v3/final_results_v3"
 
 dir.create(out_dir, FALSE, TRUE)
 dir.create(fig_dir <- file.path(out_dir,"figures"), FALSE, TRUE)
@@ -86,7 +87,8 @@ imat <- as.matrix(merged[, common]); rownames(imat) <- merged$feature_id
 imat[!is.finite(imat)] <- 0
 mv <- min(imat[imat>0], na.rm=TRUE)/2; imat[imat==0] <- mv
 ref <- apply(imat,1,median,na.rm=TRUE); ref[ref==0] <- 1
-pqn <- apply(sweep(imat,1,ref,"/"),2,median,na.rm=TRUE); pqn[pqn==0] <- 1logf <- log2(sweep(imat,2,pqn,"/")+1)
+pqn <- apply(sweep(imat,1,ref,"/"),2,median,na.rm=TRUE); pqn[pqn==0] <- 1
+logf <- log2(sweep(imat,2,pqn,"/")+1)
 rv <- apply(logf,1,var,na.rm=TRUE); kp <- which(is.finite(rv)&rv>0)
 logf <- logf[kp,]; cat(sprintf("  Non-constant features: %d\n", nrow(logf)))
 
@@ -130,7 +132,8 @@ for(comp in comps) {
     geom_point(size=4.5,shape=21,stroke=0.7,colour="white")+
     geom_text_repel(aes(label=sample_id),size=2.2,max.overlaps=30)+
     scale_fill_manual(values=coastal_pal[c(1,5)])+scale_colour_manual(values=coastal_pal[c(1,5)])+
-    labs(x="T predictive",y="T orthogonal",title=sprintf("OPLS-DA: %s vs %s",comp[1],comp[2]),         subtitle=sprintf("R2Y=%.3f Q2=%.3f",opl@modelDF$R2Y[1],opl@modelDF$Q2[1]),fill="Stage")+theme_c()
+    labs(x="T predictive",y="T orthogonal",title=sprintf("OPLS-DA: %s vs %s",comp[1],comp[2]),
+         subtitle=sprintf("R2Y=%.3f Q2=%.3f",opl@modelDF$R2Y[1],opl@modelDF$Q2[1]),fill="Stage")+theme_c()
   ggsave(file.path(fig_dir,sprintf("OPLSDA_%s.pdf",cn)),p_opl,w=7,h=5.5,dpi=300)
   vip <- opl@vipVn; vip_df <- data.frame(feature=names(vip),VIP=as.numeric(vip))[order(-as.numeric(vip)),]
   write.csv(head(vip_df,50),file.path(tbl_dir,sprintf("VIP_%s.csv",cn)),row.names=FALSE)
@@ -174,7 +177,8 @@ tv <- names(sort(rv[kp],decreasing=TRUE))[1:min(200,length(kp))]
 hmd <- logf[tv,]; hmz <- t(scale(t(hmd))); hmz[hmz>3]<-3;hmz[hmz<(-3)]<--3
 ac <- data.frame(Stage=meta$group[match(colnames(hmz),meta$sample_id)],row.names=colnames(hmz))
 acol <- list(Stage=setNames(coastal_pal[1:ng],uniq_groups))
-pdf(file.path(fig_dir,"04_heatmap_top200.pdf"),w=10,h=14)pheatmap(hmz,color=colorRampPalette(c(coastal_pal[1],"#EDF6F9",coastal_pal[5]))(100),
+pdf(file.path(fig_dir,"04_heatmap_top200.pdf"),w=10,h=14)
+pheatmap(hmz,color=colorRampPalette(c(coastal_pal[1],"#EDF6F9",coastal_pal[5]))(100),
          annotation_col=ac,annotation_colors=acol,show_rownames=FALSE,show_colnames=TRUE,
          clustering_method="ward.D2",main="Top 200 Variable Metabolites (z-score)",fontsize=9,border_color=NA)
 dev.off()
@@ -218,7 +222,8 @@ cat("  ML done\n")
 cat(">>> 8. KEGG Pathway Enrichment & Sankey\n")
 
 # Collect unique InChIKeys from identified features (MS2 + m/z combined)
-inchikey_df <- all_ann %>%  filter(!is.na(inchikey) & nchar(inchikey) >= 10 & inchikey != "" & inchikey != "NA") %>%
+inchikey_df <- all_ann %>%
+  filter(!is.na(inchikey) & nchar(inchikey) >= 10 & inchikey != "" & inchikey != "NA") %>%
   distinct(inchikey, .keep_all=TRUE)
 
 # Check if feature_id column exists
@@ -262,7 +267,8 @@ if (nrow(inchikey_df) < 3) {
           Sys.sleep(2*2^(attempt-1)); next
         }
         return(list(CID=NA_integer_,Name=NA_character_,Formula=NA_character_))
-      }, error=function(e){if(attempt==max_retries) return(list(CID=NA_integer_,Name=NA_character_,Formula=NA_character_)); Sys.sleep(2*2^(attempt-1))})      if(!is.null(res)) return(res)
+      }, error=function(e){if(attempt==max_retries) return(list(CID=NA_integer_,Name=NA_character_,Formula=NA_character_)); Sys.sleep(2*2^(attempt-1))})
+      if(!is.null(res)) return(res)
     }
     list(CID=NA_integer_,Name=NA_character_,Formula=NA_character_)
   }
@@ -306,6 +312,7 @@ if (nrow(inchikey_df) < 3) {
     inchikey_df$KEGG_ID[i] <- cid_to_kegg(inchikey_df$CID[i])
     Sys.sleep(0.3)
   }; cat("\n")
+
   n_kegg <- sum(!is.na(inchikey_df$KEGG_ID))
   cat(sprintf("  KEGG ID resolved: %d / %d (%.1f%%)\n", n_kegg, n_cid, 100*n_kegg/n_cid))
 
@@ -350,7 +357,8 @@ if (nrow(inchikey_df) < 3) {
           Sys.sleep(0.3)
         },error=function(e)NULL)
       }; cat("\n")
-      pw_long$PathwayName <- unlist(pw_names[pw_long$Pathway])      pw_long <- pw_long %>% filter(!is.na(PathwayName)) %>%
+      pw_long$PathwayName <- unlist(pw_names[pw_long$Pathway])
+      pw_long <- pw_long %>% filter(!is.na(PathwayName)) %>%
         left_join(inchikey_df %>% select(KEGG_ID, Display), by="KEGG_ID") %>% filter(!is.na(Display))
 
       # Enrichment table
@@ -394,7 +402,8 @@ if (nrow(inchikey_df) < 3) {
       }
 
       cat(sprintf("\n  KEGG Resolution: InChIKey→CID: %d/%d | CID→KEGG: %d/%d | Pathways: %d\n",
-                  n_cid,n_tot,n_kegg,n_cid,nrow(enrich)))    } else {
+                  n_cid,n_tot,n_kegg,n_cid,nrow(enrich)))
+    } else {
       cat("  [INFO] No KEGG pathways retrieved\n")
     }
   } else {

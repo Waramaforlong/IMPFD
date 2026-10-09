@@ -1,8 +1,10 @@
 """
-Structured pipeline knowledge for tool parameter schemas and RAG retrieval.
+Structured pipeline knowledge: parameter schemas, module combinations,
+expected output structure and common error patterns.
 
-This module provides the detailed technical specifications that the agent
-uses to construct correct parameter dictionaries when calling tools.
+This module is reference documentation maintained alongside the agent code.
+It is NOT currently imported at runtime and no retrieval/RAG pipeline is
+implemented — the agent's live instructions are in system_prompt.py.
 """
 
 # ---------------------------------------------------------------------------
@@ -42,7 +44,8 @@ PIPELINE_PARAMETER_SCHEMA = {
         },
         "ref_dir": {
             "type": "string",
-            "description": "Absolute path to reference genome directory (FASTA + GTF/GFF)",        },
+            "description": "Absolute path to reference genome directory (FASTA + GTF/GFF)",
+        },
         "gene_matrix": {
             "type": "string",
             "description": "Absolute path to pre-computed gene expression matrix CSV (gene_id rows, sample columns). Skips RNA-seq upstream alignment.",
@@ -86,7 +89,8 @@ PIPELINE_PARAMETER_SCHEMA = {
         },
         "feature_merge_mode": {
             "type": "string",
-            "enum": ["union", "intersection", "ref-guided"],            "description": "How to merge metabolome features across species",
+            "enum": ["union", "intersection", "ref-guided"],
+            "description": "How to merge metabolome features across species",
         },
         "reference_species": {
             "type": "string",
@@ -130,7 +134,8 @@ PIPELINE_PARAMETER_SCHEMA = {
         },
         "spatial_resolution": {
             "type": "string",
-            "description": "Clustering resolution for spatial domains (default: 0.8). Higher values = more clusters.",        },
+            "description": "Clustering resolution for spatial domains (default: 0.8). Higher values = more clusters.",
+        },
         "epitrans_input": {
             "type": "string",
             "description": "Absolute path to epitranscriptomics data directory. Expected: peaks.bed + counts.csv (or BAM files for peak calling).",
@@ -174,7 +179,8 @@ MODULE_COMBOS = {
     "integration_only": {
         "modules": ["integration"],
         "typical_use": "Integrate pre-existing gene and metabolite matrices",
-        "required_inputs": ["gene_matrix", "metab_input"],        "estimated_time": "30-90 minutes",
+        "required_inputs": ["gene_matrix", "metab_input"],
+        "estimated_time": "30-90 minutes",
     },
     "comparative_full": {
         "modules": ["comparative-trans", "comparative-metab", "comparative-integ"],
@@ -198,6 +204,14 @@ MODULE_COMBOS = {
 
 # ---------------------------------------------------------------------------
 # Output directory structure (what the pipeline produces)
+#
+# 说明: 以下为典型示例结构，仅用于参数构造参考；实际运行输出了哪些目录/文件
+# 取决于所用模块与参数。判断结果是否存在必须以实际运行输出为准——应先通过
+# query_results 列出文件清单，再用 get_file_content 读取真实内容，不得依据
+# 本结构假设某文件已生成。
+# NOTE: This is a typical example structure only. Actual outputs depend on the
+# modules/parameters used; always treat the real files produced by a run as
+# authoritative.
 # ---------------------------------------------------------------------------
 
 EXPECTED_OUTPUT_STRUCTURE = {
@@ -218,7 +232,8 @@ EXPECTED_OUTPUT_STRUCTURE = {
         "identification/": "Metabolite identification results (mzML engine)",
     },
     "integration": {
-        "harmonised/": "Sample-name harmonized matrices",        "association_results/": "O2PLS plots, nine-quadrant plots, WGCNA module-metabolite heatmaps",
+        "harmonised/": "Sample-name harmonized matrices",
+        "association_results/": "O2PLS plots, nine-quadrant plots, WGCNA module-metabolite heatmaps",
     },
     "spatial_transcriptome": {
         "figures/": "QC metrics, spatial PCA/UMAP, spatial clusters, SVG heatmaps, spatial trajectory",

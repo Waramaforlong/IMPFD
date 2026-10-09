@@ -42,7 +42,8 @@ async def create_conversation(
 ):
     """Create a new chat conversation."""
     conv = Conversation(id=str(uuid.uuid4()), title=body.title)
-    db.add(conv)    await db.commit()
+    db.add(conv)
+    await db.commit()
     await db.refresh(conv)
     return conv
 
@@ -86,7 +87,8 @@ async def delete_conversation(
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     await db.delete(conv)
-    await db.commit()    return {"status": "deleted", "conversation_id": conversation_id}
+    await db.commit()
+    return {"status": "deleted", "conversation_id": conversation_id}
 
 
 # ── Messages ───────────────────────────────────────────────────────────────
@@ -130,7 +132,8 @@ async def send_message(
 
     # Get conversation history (exclude the user message just saved to avoid duplication;
     # the agent will append the current message separately)
-    history_stmt = (        select(Message)
+    history_stmt = (
+        select(Message)
         .where(Message.conversation_id == conv.id)
         .order_by(Message.created_at.asc())
     )
@@ -174,7 +177,8 @@ async def send_message_stream(
         stmt = select(Conversation).where(Conversation.id == body.conversation_id)
         result = await db.execute(stmt)
         conv = result.scalar_one_or_none()
-        if not conv:            raise HTTPException(status_code=404, detail="Conversation not found")
+        if not conv:
+            raise HTTPException(status_code=404, detail="Conversation not found")
     else:
         conv = Conversation(
             id=str(uuid.uuid4()),
@@ -218,7 +222,8 @@ async def send_message_stream(
 
         # Save the full response
         async with async_session_factory() as session2:
-            assistant_msg = Message(                id=str(uuid.uuid4()),
+            assistant_msg = Message(
+                id=str(uuid.uuid4()),
                 conversation_id=conv.id,
                 role="assistant",
                 content=full_answer,

@@ -6,9 +6,12 @@ Uses local Ollama LLM + Knowledge Graph for natural language Q&A
 import os, sys, json, sqlite3, requests, time
 from collections import defaultdict
 
-ROOT = "/home/genome2/workspace/Jiazy/claw/terpene_synthase_ml"
+ROOT = os.environ.get("IMPFD_ROOT", "/home/genome2/workspace/Jiazy/claw/terpene_synthase_ml")
 DC_DIR = f"{ROOT}/fungal_digital_cell"
-DB_PATH = f"{DC_DIR}/fungal_knowledge_graph.db"
+
+# Database path is configurable (env var IMPFD_AI_DB_PATH or the db_path
+# constructor argument). No fallback data is invented when the DB is absent.
+DB_PATH = os.environ.get("IMPFD_AI_DB_PATH", f"{DC_DIR}/fungal_knowledge_graph.db")
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
 OLLAMA_MODEL = "qwen2.5:7b"  # Fast, capable, Chinese+English
@@ -16,9 +19,29 @@ OLLAMA_MODEL = "qwen2.5:7b"  # Fast, capable, Chinese+English
 class FungalDigitalCell:
     """AI-powered query interface for the fungal digital cell knowledge graph"""
 
-    def __init__(self):
-        self.conn = sqlite3.connect(DB_PATH)
+    def __init__(self, db_path=None):
+        self.db_path = db_path or DB_PATH
+        if not os.path.exists(self.db_path):
+            raise SystemExit(
+                f"Knowledge graph database not found: {self.db_path}\n"
+                f"Set IMPFD_AI_DB_PATH to the correct path, or pass db_path=... "
+                f"when constructing FungalDigitalCell. Refusing to answer from an "
+                f"empty database."
+            )
+        self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
+
+        # Verify the database really contains the expected schema instead of
+        # silently answering from an empty or wrong file.
+        names = {row[0] for row in self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if not {"nodes", "relationships"} <= names:
+            raise SystemExit(
+                f"Knowledge graph database {self.db_path} is empty or lacks the "
+                f"expected 'nodes'/'relationships' tables (found: {sorted(names)}).\n"
+                f"Set IMPFD_AI_DB_PATH to a populated database (or pass db_path=...)."
+            )
+
         self.schema_info = self._get_schema_summary()
 
     def _get_schema_summary(self):
@@ -42,7 +65,8 @@ class FungalDigitalCell:
         """Natural language query using Ollama + KG"""
         schema_str = json.dumps(self.schema_info, indent=2)
 
-        prompt = f"""You are a fungal biology knowledge graph assistant.The knowledge graph has these node types and relationship types:
+        prompt = f"""You are a fungal biology knowledge graph assistant.
+The knowledge graph has these node types and relationship types:
 
 {schema_str}
 
@@ -86,7 +110,8 @@ If you cannot convert to SQL, return: NOSQL"""
                     return self._format_results(question, results, sql)
             except: pass
 
-        # Fallback: pattern-based search        return self._pattern_search(question)
+        # Fallback: pattern-based search
+        return self._pattern_search(question)
 
     def _format_results(self, question, results, sql):
         """Format KG results into readable response"""
@@ -130,7 +155,8 @@ If you cannot convert to SQL, return: NOSQL"""
                 FROM relationships r JOIN nodes n2 ON r.target_id = n2.node_id
                 WHERE n2.node_type = 'Product' AND r.rel_type = 'PRODUCES'
                 GROUP BY n2.label ORDER BY enzymes DESC LIMIT 10""").fetchall()
-            return "Top products by enzyme count:\n" + "\n".join(                f"  {r['product'][:50]}: {r['enzymes']} enzymes" for r in rows)
+            return "Top products by enzyme count:\n" + "\n".join(
+                f"  {r['product'][:50]}: {r['enzymes']} enzymes" for r in rows)
 
         if "triterpene" in q or "triterpenoid" in q:
             rows = c.execute("""SELECT n2.label as product, COUNT(*) as cnt
@@ -143,7 +169,14 @@ If you cannot convert to SQL, return: NOSQL"""
             if rows:
                 return "Triterpene products:\n" + "\n".join(
                     f"  {r['product'][:50]}: {r['cnt']}" for r in rows)
-            return "Triterpene synthase data: 157 proteins across 34 products."
+            return (
+                "No triterpene synthase records found in the knowledge graph "
+                f"({self.db_path}).\n"
+                "The requested data is unavailable — verify that the database "
+                "path is correct and that the KG was populated with triterpene "
+                "synthase annotations. No summary statistics are provided "
+                "because none exist in this database."
+            )
 
         if "pathway" in q:
             rows = c.execute("SELECT label, properties FROM nodes WHERE node_type='Pathway'").fetchall()
@@ -174,6 +207,7 @@ If you cannot convert to SQL, return: NOSQL"""
         s = self.schema_info
         return (f"I found {s['total_nodes']:,} nodes across {len(s['nodes'])} entity types.\n"
                 f"Try asking about: triterpene products, protein domains, pathways, or specific enzymes.")
+
     def close(self):
         self.conn.close()
 
@@ -218,7 +252,8 @@ def main():
                 answer = fdc.ask(question)
                 print(f"\n{answer}")
             else:
-                # Try as direct question                answer = fdc.ask(cmd)
+                # Try as direct question
+                answer = fdc.ask(cmd)
                 print(f"\n{answer}")
         except KeyboardInterrupt:
             break

@@ -43,6 +43,7 @@ raw_lines <- readLines(input_csv, n = 5, warn = FALSE)
 # strip UTF-8 BOM
 raw_lines[1] <- sub("^\xef\xbb\xbf", "", raw_lines[1])
 header_line  <- tolower(raw_lines[1])
+
 MSDIAL_TOKENS <- c("alignment id", "average rt", "average mz",
                    "metabolite name", "adduct type", "fill %",
                    "ms/ms assigned", "inchikey")
@@ -86,7 +87,8 @@ if (is_msdial) {
     # Fallback: take all numeric columns
     sample_cols <- which(sapply(raw, function(x) {
       suppressWarnings(sum(!is.na(as.numeric(as.character(x)))) > nrow(raw) * 0.5)
-    }))  }
+    }))
+  }
 
   # Build feature IDs
   if (!is.na(name_col)) {
@@ -130,7 +132,8 @@ if (is_msdial) {
 } else {
   # ── Standard CSV matrix branch ─────────────────────────────────────────────
   cat("FORMAT:MATRIX\n")
-  raw <- read.csv(input_csv, check.names = FALSE, stringsAsFactors = FALSE,                  fileEncoding = "UTF-8-BOM")
+  raw <- read.csv(input_csv, check.names = FALSE, stringsAsFactors = FALSE,
+                  fileEncoding = "UTF-8-BOM")
 
   feat_ids <- as.character(raw[[1]])
   data_mat <- raw[, -1, drop = FALSE]

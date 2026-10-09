@@ -42,7 +42,8 @@ def execute_pipeline_task(self, job_id: str, modules: list[str], parameters: dic
         from app.database import async_session_factory
         from app.models.job import Job
 
-        async with async_session_factory() as session:            stmt = select(Job).where(Job.id == job_id)
+        async with async_session_factory() as session:
+            stmt = select(Job).where(Job.id == job_id)
             result = await session.execute(stmt)
             job = result.scalar_one_or_none()
             if job:
@@ -86,7 +87,8 @@ def execute_pipeline_task(self, job_id: str, modules: list[str], parameters: dic
                 job.cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                bufsize=1,                universal_newlines=True,
+                bufsize=1,
+                universal_newlines=True,
                 cwd=str(pi.workflow_root),
             )
 
@@ -130,7 +132,8 @@ def execute_pipeline_task(self, job_id: str, modules: list[str], parameters: dic
                 result_files = parser.parse(job_id, job.output_dir)
 
                 # Save results to DB
-                from app.database import async_session_factory                from app.models.result import Result
+                from app.database import async_session_factory
+                from app.models.result import Result
 
                 async with async_session_factory() as session:
                     for rf in result_files:
@@ -174,6 +177,7 @@ def execute_pipeline_task(self, job_id: str, modules: list[str], parameters: dic
                 error_message=str(e),
                 completed_at=datetime.utcnow(),
             )
-            await _broadcast({"type": "error", "data": str(e)})            raise
+            await _broadcast({"type": "error", "data": str(e)})
+            raise
 
     _asyncio.run(_run())

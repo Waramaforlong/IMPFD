@@ -43,6 +43,7 @@ try:
     import numpy as np
 except ImportError:
     sys.exit("ERROR: pandas + numpy required.")
+
 try:
     import matplotlib
     matplotlib.use("Agg")
@@ -86,7 +87,8 @@ def run_orthofinder(proteome_dir, output_dir, cpus, logger):
         "-f", proteome_dir,
         "-t", str(cpus),
         "-og",  # infer orthogroups only (faster)
-    ]    result = run_cmd(cmd, logger, desc="OrthoFinder")
+    ]
+    result = run_cmd(cmd, logger, desc="OrthoFinder")
     # OrthoFinder creates a Results_<date> directory inside the proteome dir
     # Find it
     results_dir = None
@@ -131,6 +133,7 @@ def reciprocal_best_blast(proteome_dir, output_dir, cpus, logger):
             all_proteins[rec.id] = (sp, rec)
 
     logger.info("Loaded %d proteins from %d species.", len(all_proteins), len(faa_files))
+
     # Combine all into a single FASTA
     combined_faa = os.path.join(output_dir, "all_proteins.faa")
     SeqIO.write([rec for _, rec in all_proteins.values()], combined_faa, "fasta")
@@ -174,7 +177,8 @@ def reciprocal_best_blast(proteome_dir, output_dir, cpus, logger):
     rbb_pairs = set()
     for (q_sp, qid), (sid, _) in best_hits.items():
         s_sp = all_proteins.get(sid, (None,))[0]
-        rev_key = (s_sp, sid)        if rev_key in best_hits and best_hits[rev_key][0] == qid:
+        rev_key = (s_sp, sid)
+        if rev_key in best_hits and best_hits[rev_key][0] == qid:
             pair = tuple(sorted([qid, sid]))
             rbb_pairs.add(pair)
 
@@ -220,6 +224,7 @@ def reciprocal_best_blast(proteome_dir, output_dir, cpus, logger):
 
     return orthogroups, species_proteins, all_proteins
 
+
 def build_orthogroup_matrix(orthogroups, species_proteins, all_proteins, output_dir, logger):
     """Build gene×species OG matrix and copy-number matrix."""
     sp_names = sorted(species_proteins.keys())
@@ -262,6 +267,7 @@ def build_orthogroup_matrix(orthogroups, species_proteins, all_proteins, output_
 def visualize_orthogroups(og_df, sp_names, output_dir, logger):
     """Generate orthogroup distribution figures."""
     palette = ["#E64B35","#4DBBD5","#00A087","#3C5488","#F39B7F","#8491B4","#91D1C2","#DC9E82"]
+
     # 1. OG size distribution
     sizes = og_df["total_genes"]
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
@@ -307,6 +313,7 @@ def visualize_orthogroups(og_df, sp_names, output_dir, logger):
         other_cols = [c for c in sp_cols if c != sp]
         unique = ((og_df[sp] > 0) & (og_df[other_cols].sum(axis=1) == 0)).sum()
         unique_counts[sp] = unique
+
     fig, ax = plt.subplots(figsize=(10, 5))
     sp_ordered = sorted(unique_counts, key=unique_counts.get, reverse=True)
     ax.bar(sp_ordered, [unique_counts[s] for s in sp_ordered],
@@ -350,6 +357,7 @@ def main():
     orthofinder_dir = None
     if method == "orthofinder":
         orthofinder_dir = run_orthofinder(args.proteome_dir, args.output_dir, args.cpus, logger)
+
     # Always run RBB as primary (or fallback)
     result = reciprocal_best_blast(args.proteome_dir, args.output_dir, args.cpus, logger)
     if result is None:

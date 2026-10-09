@@ -3,8 +3,9 @@
 # Comprehensive Fungal Transcriptome Analysis Pipeline  v3.2
 # - Stepwise execution (--step, --from, --to, --list)
 # - Academic journal color palettes (Nature, Science, Cell, Coastal)
-# - Integrated EggNOG enrichment, advanced ML, survival analysis,
-#   ceRNA network, consensus clustering, WGCNA, and RNA processing analyses
+# - Integrated EggNOG enrichment, advanced ML, exploratory stage-wise
+#   association analysis (NOT survival analysis), ceRNA network,
+#   consensus clustering, WGCNA, and RNA processing analyses
 # Date: 2026-04-26
 #
 # ── v3.2 changes ──────────────────────────────────────────────────────────────
@@ -42,7 +43,8 @@ log_warn()  { echo -e "${YELLOW}[WARN]${NC}  $(date '+%Y-%m-%d %H:%M:%S') - $1";
 log_error() { echo -e "${RED}[ERROR]${NC} $(date '+%Y-%m-%d %H:%M:%S') - $1"; exit 1; }
 log_step()  { echo -e "${BLUE}[STEP]${NC}  $(date '+%Y-%m-%d %H:%M:%S') - $1"; }
 
-################################################################################# STEP REGISTRY
+################################################################################
+# STEP REGISTRY
 # Each step has: number, internal name, display name, function, category
 ################################################################################
 
@@ -75,8 +77,8 @@ register_step  7  "matrices"            "Create Expression Matrices"            
 register_step  8  "de"                  "Differential Expression (DESeq2)"        "run_DE_analysis"               "UPSTREAM"
 # Category: DOWNSTREAM — New in v3
 register_step  9  "eggnog"              "EggNOG Enrichment + Bubble Plots"        "run_eggnog_enrichment"         "DOWNSTREAM_v3"
-register_step 10  "ml"                  "Enhanced ML (8 Models, RFE, Cox-like)"   "run_machine_learning_analysis" "DOWNSTREAM_v3"
-register_step 11  "survival"            "Kaplan-Meier + LASSO Cox"                "run_survival_analysis"         "DOWNSTREAM_v3"
+register_step 10  "ml"                  "Enhanced ML (8 Models, RFE, stage-wise)" "run_machine_learning_analysis" "DOWNSTREAM_v3"
+register_step 11  "survival"            "Stage-wise assoc. (KM-style + LASSO)"    "run_survival_analysis"         "DOWNSTREAM_v3"
 register_step 12  "cerna"               "ceRNA Regulatory Network"                "run_cerna_network"             "DOWNSTREAM_v3"
 register_step 13  "consensus"           "Consensus Clustering"                    "run_consensus_clustering"      "DOWNSTREAM_v3"
 # Category: DOWNSTREAM — Carried from v2
@@ -86,7 +88,8 @@ register_step 16  "splicing"            "Alternative Splicing (rMATS)"          
 register_step 17  "apa"                 "Alternative Polyadenylation"             "run_apa_analysis"              "DOWNSTREAM_v2"
 register_step 18  "editing"             "RNA Editing Detection"                   "run_rna_editing"               "DOWNSTREAM_v2"
 register_step 19  "splicfreq"           "Differential Splicing Frequency"         "run_splicing_frequency"        "DOWNSTREAM_v2"
-# Category: VISUALIZATION & REPORTregister_step 20  "sankey"              "Sankey Diagram Generation"               "generate_sankey_diagrams"      "VISUALIZATION"
+# Category: VISUALIZATION & REPORT
+register_step 20  "sankey"              "Sankey Diagram Generation"               "generate_sankey_diagrams"      "VISUALIZATION"
 register_step 21  "report"              "Comprehensive Report"                    "generate_comprehensive_report" "REPORT"
 
 ################################################################################
@@ -130,7 +133,8 @@ list_steps() {
                 REPORT)          echo -e "  ${CYAN}── REPORT ─────────────────────────────────────────────────${NC}" ;;
             esac
             prev_cat="$cat"
-        fi        local status_mark=" "
+        fi
+        local status_mark=" "
         if [ -n "$STEP_STATUS_DIR" ] && is_step_done "$num"; then
             status_mark="${GREEN}✓${NC}"
         fi
@@ -174,6 +178,7 @@ resolve_step() {
     echo ""
     return 1
 }
+
 # Execute a single step with timing and logging
 execute_step() {
     local step_num="$1"
@@ -218,7 +223,8 @@ LOG2FC_CUTOFF=${LOG2FC_CUTOFF:-1.0}
 TOP_GENES=${TOP_GENES:-50}
 export PADJ_CUTOFF LOG2FC_CUTOFF TOP_GENES
 
-# Fungal-specific configurationORGANISM_DB="custom"
+# Fungal-specific configuration
+ORGANISM_DB="custom"
 KEGG_ORGANISM="ko"
 GENE_ID_TYPE="ENSEMBL"
 
@@ -262,7 +268,8 @@ ANNOTATION_TRNA=${ANNOTATION_TRNA:-"yes"}
 
 # ---- featureCounts (quantification) parameters ----
 # The pipeline accepts GTF, GFF and GFF3 annotations. featureCounts needs to
-# know (a) which feature rows to count over (-t, e.g. exon or CDS) and# (b) which attribute groups those rows into genes (-g, e.g. gene_id for GTF
+# know (a) which feature rows to count over (-t, e.g. exon or CDS) and
+# (b) which attribute groups those rows into genes (-g, e.g. gene_id for GTF
 # or Parent/ID for GFF3). These are auto-detected from the annotation file by
 # detect_annotation_format(); the values below override that when not "auto".
 #   FC_FORMAT          : auto | GTF | GFF        (annotation flavour)
@@ -306,7 +313,8 @@ set_palette() {
             PAL_BG="#FFFFFF"
             PAL_GRID="#F0F0F0"
             PAL_TEXT="#2D2D2D"
-            PAL_BORDER="#333333"            PAL_NAME="Nature"
+            PAL_BORDER="#333333"
+            PAL_NAME="Nature"
             # Alternative splicing event type colors (SE, A3SS, A5SS, MXE, RI)
             PAL_AS_COLORS='["#E64B35","#4DBBD5","#00A087","#3C5488","#F39B7F"]'
             PAL_AS_LABELS='["SE","A3SS","A5SS","MXE","RI"]'
@@ -350,7 +358,8 @@ set_palette() {
             PAL_BG="#FFFFFF"
             PAL_GRID="#F5F5F5"
             PAL_TEXT="#333333"
-            PAL_BORDER="#2D2D2D"            PAL_NAME="Cell"
+            PAL_BORDER="#2D2D2D"
+            PAL_NAME="Cell"
             PAL_AS_COLORS='["#1F77B4","#D62728","#2CA02C","#FF7F0E","#9467BD"]'
             PAL_AS_LABELS='["SE","A3SS","A5SS","MXE","RI"]'
             PAL_EDIT_COLORS='["#1F77B4","#D62728","#2CA02C","#FF7F0E","#9467BD","#8C564B","#E377C2","#17BECF","#BCBD22","#7F7F7F","#AEC7E8","#FF9896"]'
@@ -394,7 +403,8 @@ set_palette() {
         *)
             log_warn "Unknown palette '$palette'. Falling back to 'nature'."
             set_palette "nature"
-            return            ;;
+            return
+            ;;
     esac
 
     export PAL_DISCRETE PAL_UP PAL_DOWN PAL_HIGHLIGHT PAL_NS PAL_CMAP_SEQ PAL_CMAP_DIV
@@ -438,7 +448,8 @@ _cmap_journal = _LSC.from_list("journal", [GRADIENT_LOW, "#FFFFFF", GRADIENT_HIG
 
 # Build & register custom journal colormaps derived from the palette's
 # gradient anchors so any palette (e.g. "coastal") can reference them by name.
-_cmap_div_obj = _LSC.from_list("journal_div", [GRADIENT_LOW, "#FFFFFF", GRADIENT_HIGH])_cmap_seq_obj = _LSC.from_list("journal_seq", ["#FFFFFF", GRADIENT_HIGH])
+_cmap_div_obj = _LSC.from_list("journal_div", [GRADIENT_LOW, "#FFFFFF", GRADIENT_HIGH])
+_cmap_seq_obj = _LSC.from_list("journal_seq", ["#FFFFFF", GRADIENT_HIGH])
 for _cm in (_cmap_div_obj, _cmap_seq_obj):
     try:
         _mpl.colormaps.register(_cm, force=True)          # matplotlib >= 3.6
@@ -482,7 +493,8 @@ _plt.rcParams.update({
     "text.color":          COLOR_TEXT,
     "font.family":         "sans-serif",
     "font.sans-serif":     ["Arial", "Helvetica Neue", "Helvetica", "DejaVu Sans"],
-    "font.size":           10,    "axes.titlesize":      12,
+    "font.size":           10,
+    "axes.titlesize":      12,
     "axes.titleweight":    "bold",
     "axes.labelsize":      11,
     "axes.labelweight":    "medium",
@@ -526,7 +538,8 @@ generate_r_palette_block() {
     cat << RPAL_HEADER
 # ──────────────────────────────────────────────────────────────────────
 # Academic Journal Color Palette (auto-injected by pipeline)
-# ──────────────────────────────────────────────────────────────────────journal_palette <- ${PAL_R_DISCRETE}
+# ──────────────────────────────────────────────────────────────────────
+journal_palette <- ${PAL_R_DISCRETE}
 color_up        <- "${PAL_UP}"
 color_down      <- "${PAL_DOWN}"
 color_highlight <- "${PAL_HIGHLIGHT}"
@@ -571,6 +584,7 @@ scale_color_journal <- function(...) {
 scale_fill_journal <- function(...) {
     ggplot2::scale_fill_manual(values = journal_palette, ...)
 }
+
 cat(sprintf("  [Palette] %s academic color scheme loaded\n", palette_name))
 RPAL_HEADER
 }
@@ -614,6 +628,7 @@ WGCNA:
 CONSENSUS CLUSTERING:
   Max K:                $CC_MAX_K
   Repetitions:          $CC_REPS
+
 GENOME ANNOTATION:
   Augustus Species:     $AUGUSTUS_SPECIES
   Gene Model:           $AUGUSTUS_GENEMODEL
@@ -659,6 +674,7 @@ run_genome_annotation() {
         log_info "Annotation file already exists: $EXISTING_ANNOT — skipping de novo annotation."
         return 0
     fi
+
     log_info "No existing annotation found in $REF_DIR. Starting de novo gene prediction..."
 
     GENOME_FASTA=$(find "$REF_DIR" -maxdepth 1 \
@@ -702,7 +718,8 @@ def flush(name, seq, fout, min_len, lengths_all, lengths_kept):
             fout.write(s[i:i+80] + "\n")
         lengths_kept.append(len(s))
 
-with open(fasta_in) as fin, open(fasta_out, "w") as fout:    for line in fin:
+with open(fasta_in) as fin, open(fasta_out, "w") as fout:
+    for line in fin:
         line = line.rstrip()
         if line.startswith(">"):
             flush(name, seq, fout, min_len, lengths_all, lengths_kept)
@@ -746,7 +763,8 @@ PYEOF
     if [ "$ANNOTATION_SOFTMASK" = "yes" ]; then
         if command -v RepeatMasker &> /dev/null; then
             log_info "Running RepeatMasker for repeat soft-masking..."
-            RepeatMasker -pa "$THREADS" -species fungi -xsmall -dir "$ANNOT_WORK" \                "$WORK_GENOME" \
+            RepeatMasker -pa "$THREADS" -species fungi -xsmall -dir "$ANNOT_WORK" \
+                "$WORK_GENOME" \
                 > "$LOG_DIR/advanced/repeatmasker.log" 2>&1
 
             MASKED_FA="$ANNOT_WORK/$(basename "$WORK_GENOME").masked"
@@ -790,7 +808,8 @@ PYEOF
         --codingseq=on \
         --outfile="$ANNOT_WORK/augustus_raw.gff3" \
         --errfile="$LOG_DIR/advanced/augustus_stderr.log" \
-        --softmasking=$( [ "$ANNOTATION_SOFTMASK" = "yes" ] && echo "1" || echo "0" ) \        "$WORK_GENOME" \
+        --softmasking=$( [ "$ANNOTATION_SOFTMASK" = "yes" ] && echo "1" || echo "0" ) \
+        "$WORK_GENOME" \
         > "$LOG_DIR/advanced/augustus.log" 2>&1 || {
             log_warn "Augustus failed. Retrying without softmasking..."
             augustus --species="$AUGUSTUS_SPECIES" \
@@ -835,6 +854,7 @@ PYEOF
 """Post-process Augustus GFF3: filter, assign IDs, merge tRNA, produce GFF3+GTF."""
 import sys, os, re
 from collections import defaultdict
+
 min_prot    = int(os.environ.get("ANNOTATION_MIN_PROTEIN", 30))
 aug_gff     = sys.argv[1]
 trna_gff    = sys.argv[2]
@@ -878,7 +898,8 @@ with open(aug_gff) as fh:
         elif ftype == "CDS" and current_mrna is not None:
             current_mrna["cds_len"] += (end - start + 1)
             current_gene["features"].append(
-                (seqid, source, ftype, start, end, score, strand, phase, attrs))        elif current_gene is not None:
+                (seqid, source, ftype, start, end, score, strand, phase, attrs))
+        elif current_gene is not None:
             current_gene["features"].append(
                 (seqid, source, ftype, start, end, score, strand, phase, attrs))
 
@@ -922,7 +943,8 @@ with open(out_gff3, "w") as gff_out, open(out_gtf, "w") as gtf_out:
         stats["genes"] += 1
 
         exon_count = 0
-        cds_count = 0        local_mrna_idx = 0
+        cds_count = 0
+        local_mrna_idx = 0
 
         for feat in g["features"]:
             f_seqid, f_src, f_type, f_start, f_end, f_score, f_strand, f_phase, f_attrs = feat
@@ -966,7 +988,8 @@ with open(out_gff3, "w") as gff_out, open(out_gtf, "w") as gtf_out:
                                f'gene_id "{stable_gid}"; transcript_id "{parent_mrna}";\n')
                 stats["CDS_segments"] += 1
             elif f_type in ("start_codon", "stop_codon", "intron",
-                            "five_prime_utr", "three_prime_utr"):                parent_mrna = f"{stable_gid}.t{max(local_mrna_idx,1)}"
+                            "five_prime_utr", "three_prime_utr"):
+                parent_mrna = f"{stable_gid}.t{max(local_mrna_idx,1)}"
                 gff_out.write(f"{f_seqid}\tAugustus\t{f_type}\t{f_start}\t{f_end}\t"
                                f"{f_score}\t{f_strand}\t{f_phase}\t"
                                f"Parent={parent_mrna}\n")
@@ -1010,6 +1033,7 @@ print(f"    Scaffolds w/ genes: {len(chroms_with_genes)}")
 if stats['mRNAs'] > 0:
     print(f"    Mean exons/mRNA:    {stats['exons']/stats['mRNAs']:.1f}")
 PYEOF
+
     TRNA_GFF="none"
     [ -f "$ANNOT_WORK/trnascan.gff3" ] && TRNA_GFF="$ANNOT_WORK/trnascan.gff3"
 
@@ -1054,7 +1078,8 @@ from collections import defaultdict
 
 $(generate_python_palette_block)
 
-gff_file = sys.argv[1]out_dir  = sys.argv[2]
+gff_file = sys.argv[1]
+out_dir  = sys.argv[2]
 
 gene_lengths = []
 exons_per_gene = []
@@ -1098,7 +1123,8 @@ max_exon = min(max(exons_per_gene), 30)
 axes[1].hist(exons_per_gene, bins=range(0, max_exon+2), color=PALETTE[1], edgecolor="white", alpha=0.85)
 axes[1].set_xlabel("Exons per Gene")
 axes[1].set_ylabel("Count")
-axes[1].set_title("Exon Count Distribution")axes[1].axvline(np.mean(exons_per_gene), color=PALETTE[3], ls="--", lw=1.5,
+axes[1].set_title("Exon Count Distribution")
+axes[1].axvline(np.mean(exons_per_gene), color=PALETTE[3], ls="--", lw=1.5,
                 label=f"Mean: {np.mean(exons_per_gene):.1f}")
 axes[1].legend(fontsize=8)
 
@@ -1142,7 +1168,8 @@ from collections import Counter
 
 def find_paired_files(rna_dir):
     r1_patterns = [
-        "*_R1.fq.gz","*_R1.fastq.gz","*_1.fq.gz","*_1.fastq.gz",        "*_R1.fq","*_R1.fastq","*_1.fq","*_1.fastq"
+        "*_R1.fq.gz","*_R1.fastq.gz","*_1.fq.gz","*_1.fastq.gz",
+        "*_R1.fq","*_R1.fastq","*_1.fq","*_1.fastq"
     ]
     samples, seen = [], set()
     for pattern in r1_patterns:
@@ -1186,7 +1213,8 @@ gc = Counter(s['group'] for s in samples)
 for g,c in sorted(gc.items()): print(f"  {g}: {c}")
 PYTHON_EOF
 
-    python3 $TEMP_DIR/generate_samples.py > $LOG_DIR/generate_samples.log 2>&1 || \        log_error "Failed to generate sample metadata"
+    python3 $TEMP_DIR/generate_samples.py > $LOG_DIR/generate_samples.log 2>&1 || \
+        log_error "Failed to generate sample metadata"
     [ -s "samples.txt" ] || log_error "samples.txt is empty or missing"
     log_info "Sample metadata generated successfully"
 }
@@ -1230,7 +1258,8 @@ run_alignment() {
     log_step "=== STEP 4: Aligning reads with HISAT2 ==="
     tail -n +2 samples.txt | while IFS=$'\t' read -r group sample_id fastq1 fastq2; do
         log_info "Aligning $sample_id..."
-        hisat2 -p $THREADS -x $REF_DIR/genome_index \            -1 $fastq1 -2 $fastq2 --dta --rna-strandness RF \
+        hisat2 -p $THREADS -x $REF_DIR/genome_index \
+            -1 $fastq1 -2 $fastq2 --dta --rna-strandness RF \
             -S $OUTPUT_DIR/alignment/${sample_id}.sam \
             2> $LOG_DIR/hisat2/${sample_id}.log || { log_warn "Alignment failed for $sample_id"; continue; }
         samtools view -@ $THREADS -bS $OUTPUT_DIR/alignment/${sample_id}.sam | \
@@ -1274,7 +1303,8 @@ detect_annotation_format() {
 
     # ---- 1. Flavour: GTF uses  key "value";  — GFF3 uses  key=value; ----
     if [ "$FC_FORMAT" != "auto" ]; then
-        FC_DETECTED_FORMAT=$(echo "$FC_FORMAT" | tr '[:lower:]' '[:upper:]')        [ "$FC_DETECTED_FORMAT" = "GFF3" ] && FC_DETECTED_FORMAT="GFF"
+        FC_DETECTED_FORMAT=$(echo "$FC_FORMAT" | tr '[:lower:]' '[:upper:]')
+        [ "$FC_DETECTED_FORMAT" = "GFF3" ] && FC_DETECTED_FORMAT="GFF"
     else
         local col9
         col9=$(echo "$sample" | awk -F'\t' '{print $9}' | head -300)
@@ -1318,7 +1348,8 @@ detect_annotation_format() {
     if [ "$FC_DETECTED_FORMAT" = "GTF" ]; then
         attr_keys=$(echo "$sample" | awk -F'\t' -v ft="$FC_RESOLVED_FEATURE" '$3==ft{print $9}' \
             | grep -oE '[A-Za-z_][A-Za-z0-9_]* +"' | sed -E 's/ +"$//' | sort -u)
-    else        attr_keys=$(echo "$sample" | awk -F'\t' -v ft="$FC_RESOLVED_FEATURE" '$3==ft{print $9}' \
+    else
+        attr_keys=$(echo "$sample" | awk -F'\t' -v ft="$FC_RESOLVED_FEATURE" '$3==ft{print $9}' \
             | grep -oE '[A-Za-z_][A-Za-z0-9_]*=' | sed 's/=$//' | sort -u)
     fi
     [ -z "$attr_keys" ] && attr_keys=$(echo "$sample" | awk -F'\t' '{print $9}' \
@@ -1363,6 +1394,7 @@ run_quantification() {
            -o -name "*.gtf.gz" -o -name "*.gff.gz" -o -name "*.gff3.gz" \) \
         2>/dev/null | head -1)
     [ -z "$GTF_FILE" ] && log_error "No annotation (GTF/GFF/GFF3) file found in $REF_DIR"
+
     # ---- Auto-detect annotation format and resolve featureCounts -t / -g ----
     if detect_annotation_format "$GTF_FILE"; then
         log_info "Annotation file      : $(basename "$GTF_FILE")"
@@ -1406,7 +1438,8 @@ run_quantification() {
     cat > "$OUTPUT_DIR/quantification/featurecounts_settings.txt" << FC_SETTINGS_EOF
 Annotation file              : $GTF_FILE
 Detected annotation format   : $FC_DETECTED_FORMAT
-Feature types in file        : $FC_AVAILABLE_FEATURESAttribute keys in file       : $FC_AVAILABLE_ATTRIBUTES
+Feature types in file        : $FC_AVAILABLE_FEATURES
+Attribute keys in file       : $FC_AVAILABLE_ATTRIBUTES
 Resolved -t (feature type)   : $FC_RESOLVED_FEATURE
 Resolved -g (group attribute): $FC_RESOLVED_ATTRIBUTE
 Strandedness -s              : $FC_STRAND
@@ -1450,7 +1483,8 @@ run_DE_analysis() {
     cat > $TEMP_DIR/de_analysis.R << 'R_EOF'
 library(DESeq2); library(dplyr)
 padj_cut <- as.numeric(Sys.getenv("PADJ_CUTOFF", "0.05"))
-lfc_cut  <- as.numeric(Sys.getenv("LOG2FC_CUTOFF", "1.0"))samples <- read.delim("samples.txt", stringsAsFactors=FALSE)
+lfc_cut  <- as.numeric(Sys.getenv("LOG2FC_CUTOFF", "1.0"))
+samples <- read.delim("samples.txt", stringsAsFactors=FALSE)
 counts_data <- read.delim("output/genes.counts.matrix", stringsAsFactors=FALSE)
 colnames(counts_data) <- gsub("^\\.\\.","", colnames(counts_data))
 count_matrix <- counts_data %>% select(-Chr,-Start,-End,-Strand,-Length)
@@ -1494,7 +1528,8 @@ for (comp in comparisons) {
 }
 # Save normalized counts for downstream use
 vsd <- vst(dds, blind=FALSE)
-write.table(as.data.frame(assay(vsd)) %>% tibble::rownames_to_column("gene_id"),            "output/DE_results/vst_normalized_counts.txt",
+write.table(as.data.frame(assay(vsd)) %>% tibble::rownames_to_column("gene_id"),
+            "output/DE_results/vst_normalized_counts.txt",
             sep="\t", quote=FALSE, row.names=FALSE)
 cat("Differential expression analysis completed\n")
 R_EOF
@@ -1538,7 +1573,8 @@ def _annotate_top(ax, df, n=10):
     top = df.nsmallest(n, "padj")
     for _, r in top.iterrows():
         ax.annotate(r["gene_id"],
-                     xy=(r["log2FoldChange"], r["neg_log10_padj"]),                     fontsize=5.5, fontstyle="italic", color="#333333",
+                     xy=(r["log2FoldChange"], r["neg_log10_padj"]),
+                     fontsize=5.5, fontstyle="italic", color="#333333",
                      xytext=(4, 4), textcoords="offset points",
                      arrowprops=dict(arrowstyle="-", color="#999999", lw=0.4))
 
@@ -1582,6 +1618,7 @@ if all_files:
         ax.axvline(-lfc_cut, color="#888888", ls="--", lw=0.6, alpha=0.7)
 
         _annotate_top(ax, df[df["category"].isin(["Up", "Down"])], n=12)
+
         ax.set_xlabel("log₂(Fold Change)", fontsize=11)
         ax.set_ylabel("−log₁₀(adjusted p-value)", fontsize=11)
         ax.set_title(f"{comp.replace('_', ' ')}   (↑{n_up}  ↓{n_down})",
@@ -1626,7 +1663,8 @@ if all_files:
         plt.suptitle(f"Volcano Plots — All Comparisons  [{_PALETTE_NAME}]",
                       fontsize=14, fontweight="bold", y=1.01)
         plt.tight_layout()
-        plt.savefig(f"{fig_dir}/all_volcano_combined.pdf", dpi=300)        plt.close()
+        plt.savefig(f"{fig_dir}/all_volcano_combined.pdf", dpi=300)
+        plt.close()
 
 # ══════════════════════════════════════════════════════════════
 # 2. DE HEATMAP (top DEGs across all comparisons)
@@ -1670,7 +1708,8 @@ if all_sig_genes:
 
         # Build column annotation colors
         group_map = samples.set_index("sample_id")["group"].to_dict()
-        group_labels = [group_map.get(s, "?") for s in valid_samples]        unique_groups = sorted(set(group_labels))
+        group_labels = [group_map.get(s, "?") for s in valid_samples]
+        unique_groups = sorted(set(group_labels))
         group_color_map = {g: PALETTE[i % len(PALETTE)] for i, g in enumerate(unique_groups)}
         col_colors = pd.Series([group_color_map[g] for g in group_labels], index=valid_samples)
 
@@ -1714,6 +1753,7 @@ try:
         grp = samples.set_index("sample_id").loc[valid_s, "group"]
         unique_g = sorted(grp.unique())
         g_cmap = {g: PALETTE[i % len(PALETTE)] for i, g in enumerate(unique_g)}
+
         fig, ax = plt.subplots(figsize=(7, 5.5))
         for g in unique_g:
             mask = grp == g
@@ -1758,7 +1798,8 @@ if sig_files:
         ax.bar(x + 0.18, sdf["Down"], 0.35, color=COLOR_DOWN, edgecolor="white", label="Downregulated")
         ax.set_xticks(x)
         ax.set_xticklabels(sdf["Comparison"].str.replace("_", " "), rotation=30, ha="right", fontsize=8)
-        ax.set_ylabel("Number of DEGs")        ax.set_title(f"Differentially Expressed Genes Summary  [{_PALETTE_NAME}]",
+        ax.set_ylabel("Number of DEGs")
+        ax.set_title(f"Differentially Expressed Genes Summary  [{_PALETTE_NAME}]",
                       fontsize=12, fontweight="bold")
         ax.legend(framealpha=0.9)
         for i, row in sdf.iterrows():
@@ -1802,7 +1843,8 @@ if command -v gffread &> /dev/null; then
     QUERY_FA="output/eggnog_enrichment/proteins.fa"
 elif [ -f gene-seq/cds.fa ] || [ -f gene-seq/proteins.fa ]; then
     QUERY_FA=$(find gene-seq -maxdepth 1 \( -name "proteins.fa" -o -name "cds.fa" \) | head -1)
-else    QUERY_FA="$GENOME_FA"
+else
+    QUERY_FA="$GENOME_FA"
 fi
 if command -v emapper.py &> /dev/null; then
     emapper.py -i "$QUERY_FA" \
@@ -1846,6 +1888,7 @@ print("="*80)
 EGGNOG_FILE = "output/eggnog_enrichment/eggnog_results.emapper.annotations"
 if not os.path.exists(EGGNOG_FILE):
     print(f"ERROR: {EGGNOG_FILE} not found."); sys.exit(1)
+
 print("\nParsing EggNOG annotations...")
 eggnog_rows = []
 with open(EGGNOG_FILE) as fh:
@@ -1890,7 +1933,8 @@ for de_file in de_files:
     de_with_ko["direction"] = de_with_ko["gene_id"].map(lambda g: "up" if de_dir_map.get(g,0)>0 else "down")
     de_with_ko["log2FC"] = de_with_ko["gene_id"].map(lambda g: de_dir_map.get(g,0))
 
-    n_bg = len(background_genes)    n_de = len(de_genes & background_genes)
+    n_bg = len(background_genes)
+    n_de = len(de_genes & background_genes)
     enrich_rows = []
     for ko, bg_set in background_ko.items():
         k = len(de_genes & bg_set)
@@ -1934,7 +1978,8 @@ for de_file in de_files:
     cbar.set_label("-log₁₀(padj)", fontsize=10)
     for sz in [2,5,10]:
         ax.scatter([],[], s=sz*40, c=PALETTE[5], edgecolors="#333333", linewidths=0.5, label=f"{sz} DEGs")
-    ax.legend(title="DEG count", loc="lower right", framealpha=0.9, fontsize=8)    plt.tight_layout()
+    ax.legend(title="DEG count", loc="lower right", framealpha=0.9, fontsize=8)
+    plt.tight_layout()
     plt.savefig(f"output/eggnog_enrichment/{comparison}_bubble_plot.pdf", dpi=300)
     plt.savefig(f"output/eggnog_enrichment/{comparison}_bubble_plot.png", dpi=200)
     plt.close()
@@ -1978,7 +2023,8 @@ import numpy as np
 from collections import OrderedDict
 warnings.filterwarnings("ignore")
 import matplotlib
-matplotlib.use("Agg")import matplotlib.pyplot as plt
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import seaborn as sns
 
 $(generate_python_palette_block)
@@ -2022,7 +2068,8 @@ X_filt = X_full.loc[:, var > var.quantile(0.25)]
 
 n_feat = min(int(os.environ.get("ML_N_FEATURES","100")), X_filt.shape[1])
 sel = SelectKBest(mutual_info_classif, k=n_feat)
-X_sel = pd.DataFrame(sel.fit_transform(X_filt, y), index=X_filt.index,                     columns=X_filt.columns[sel.get_support()])
+X_sel = pd.DataFrame(sel.fit_transform(X_filt, y), index=X_filt.index,
+                     columns=X_filt.columns[sel.get_support()])
 selected_genes = list(X_sel.columns)
 
 do_strat = all(y.value_counts() >= 2)
@@ -2066,7 +2113,8 @@ for name, mdl in models.items():
     te_acc = mdl.score(X_te, y_test)
     results.append({"Model":name, "CV_mean":cv_scores.mean(),
                     "CV_std":cv_scores.std(), "Train":tr_acc, "Test":te_acc})
-    fitted_models[name] = mdl    print(f"  {name:25s}  CV={cv_scores.mean():.3f}±{cv_scores.std():.3f}  "
+    fitted_models[name] = mdl
+    print(f"  {name:25s}  CV={cv_scores.mean():.3f}±{cv_scores.std():.3f}  "
           f"Train={tr_acc:.3f}  Test={te_acc:.3f}")
 
 res_df = pd.DataFrame(results).sort_values("Test", ascending=False)
@@ -2110,7 +2158,8 @@ y_pred = best_mdl.predict(X_te)
 cm = confusion_matrix(y_test, y_pred)
 fig, ax = plt.subplots(figsize=(7,5))
 sns.heatmap(cm, annot=True, fmt='d', cmap=CMAP_SEQ,
-            xticklabels=best_mdl.classes_, yticklabels=best_mdl.classes_, ax=ax)ax.set_title(f"Confusion Matrix — {best_name}"); ax.set_ylabel("True"); ax.set_xlabel("Predicted")
+            xticklabels=best_mdl.classes_, yticklabels=best_mdl.classes_, ax=ax)
+ax.set_title(f"Confusion Matrix — {best_name}"); ax.set_ylabel("True"); ax.set_xlabel("Predicted")
 plt.tight_layout(); plt.savefig("output/machine_learning/confusion_matrix.pdf", dpi=300); plt.close()
 
 # ---- RFE ----
@@ -2123,8 +2172,11 @@ rfe_genes = [selected_genes[i] for i in range(len(selected_genes)) if rfe.suppor
 rfe_rank = pd.DataFrame({"Gene":selected_genes, "RFE_Rank":rfe.ranking_}).sort_values("RFE_Rank")
 rfe_rank.to_csv("output/machine_learning/rfe_ranking.csv", index=False)
 
-# ---- Univariate Cox-like ----
-print("Univariate Cox-like ranking...")
+# ---- Univariate stage-wise association ranking ----
+# Exploratory stage-wise association ranking, NOT survival analysis: genes are
+# ranked by Spearman correlation against the ordinal developmental-stage labels
+# (pseudo-time), not against real time-to-event data.
+print("Univariate stage-wise association ranking...")
 groups_ordered = sorted(y.unique())
 time_map = {g: i for i, g in enumerate(groups_ordered)}
 pseudo_time = y.map(time_map).values.astype(float)
@@ -2138,7 +2190,7 @@ cox_df = pd.DataFrame(cox_rows).sort_values("abs_rho", ascending=False)
 from statsmodels.stats.multitest import multipletests
 _, padj, _, _ = multipletests(cox_df["pvalue"], method="fdr_bh")
 cox_df["padj"] = padj
-cox_df.to_csv("output/machine_learning/univariate_cox_ranking.csv", index=False)
+cox_df.to_csv("output/machine_learning/univariate_association_ranking.csv", index=False)
 
 # ---- Consensus ----
 top_imp = set(imp_df.head(50)["Gene"])
@@ -2154,7 +2206,8 @@ pd.DataFrame({"Gene":consensus_list}).to_csv("output/machine_learning/consensus_
 heat_genes = imp_df.head(min(40, len(imp_df)))["Gene"].tolist()
 heat_data = X_sel[heat_genes].copy()
 heat_data["Group"] = y.values
-group_means = heat_data.groupby("Group").mean().Tgroup_z = group_means.apply(lambda r: (r - r.mean())/max(r.std(),1e-9), axis=1)
+group_means = heat_data.groupby("Group").mean().T
+group_z = group_means.apply(lambda r: (r - r.mean())/max(r.std(),1e-9), axis=1)
 
 fig, ax = plt.subplots(figsize=(max(6, len(group_z.columns)*1.2), max(8, len(group_z)*0.25)))
 sns.heatmap(group_z, cmap=CMAP_DIV, center=0, linewidths=0.3,
@@ -2172,7 +2225,7 @@ axes[0].set_xlabel("Ensemble Importance"); axes[0].set_ylabel("RFE Rank (lower=b
 axes[0].set_title("Importance vs RFE")
 axes[1].scatter(merge["Importance"], merge["abs_rho"], alpha=0.6, s=18, c=PALETTE[1], edgecolors="white", lw=0.3)
 axes[1].set_xlabel("Ensemble Importance"); axes[1].set_ylabel("|Spearman ρ| (pseudo-time)")
-axes[1].set_title("Importance vs Cox-like Correlation")
+axes[1].set_title("Importance vs Stage-wise Association")
 plt.tight_layout()
 plt.savefig("output/machine_learning/method_comparison_scatter.pdf", dpi=300); plt.close()
 
@@ -2186,19 +2239,28 @@ PYTHON_EOF
 }
 
 ################################################################################
-# KAPLAN-MEIER + LASSO COX  (with journal palette)
+# STAGE-WISE ASSOCIATION  (KM-style curves + LASSO-penalised model)
+# NOTE: developmental stage is used as an ordinal pseudo-time. This module is
+# an exploratory stage-wise association ranking, NOT survival analysis.
 ################################################################################
 
 run_survival_analysis() {
-    log_step "=== Survival analysis (KM + LASSO Cox) ==="
+    log_step "=== Stage-wise association analysis (exploratory, NOT survival analysis) ==="
 
     cat > $TEMP_DIR/survival_analysis.py << PYTHON_EOF
 #!/usr/bin/env python3
-"""Kaplan-Meier & LASSO Cox with journal-quality palette."""
+"""Stage-wise association analysis (KM-style curves + LASSO-penalised model),
+journal-quality palette.
+
+Exploratory stage-wise association ranking, NOT survival analysis: developmental
+stage supplies an ordinal pseudo-time ordering; no real time-to-event data are
+involved. Outputs describe association with developmental stage only.
+"""
 import os, sys, warnings
 import pandas as pd
 import numpy as np
-warnings.filterwarnings("ignore")import matplotlib
+warnings.filterwarnings("ignore")
+import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import seaborn as sns
@@ -2206,7 +2268,7 @@ import seaborn as sns
 $(generate_python_palette_block)
 
 print("="*80)
-print(f"Kaplan-Meier + LASSO Cox  [{_PALETTE_NAME} palette]")
+print(f"Stage-wise association (KM-style + LASSO; exploratory, NOT survival analysis)  [{_PALETTE_NAME} palette]")
 print("="*80)
 
 expr = pd.read_csv("output/genes.TPM.matrix", sep="\t")
@@ -2223,6 +2285,9 @@ groups = samples.set_index('sample_id').loc[valid, 'group']
 groups_sorted = sorted(groups.unique())
 time_map = {g: i+1 for i, g in enumerate(groups_sorted)}
 last_stage = groups_sorted[-1]
+# Exploratory stage-wise association ranking, NOT survival analysis: the
+# ordinal developmental stage is mapped to a pseudo-time and "event" merely
+# marks the last sampled stage. No real time-to-event data are involved.
 pseudo_time = groups.map(time_map).values.astype(float)
 event = (groups == last_stage).astype(int).values
 
@@ -2241,8 +2306,9 @@ X_top = X[top_idx]
 os.makedirs("output/survival_analysis", exist_ok=True)
 
 if HAS_LIFELINES:
-    print("\nGenerating KM curves...")
-    km_genes = list(var.nlargest(12).index)    fig, axes = plt.subplots(3, 4, figsize=(18, 12))
+    print("\nGenerating KM-style curves over developmental pseudo-time (exploratory; not survival analysis)...")
+    km_genes = list(var.nlargest(12).index)
+    fig, axes = plt.subplots(3, 4, figsize=(18, 12))
     axes = axes.flatten()
     km_results = []
     for idx, gene in enumerate(km_genes):
@@ -2256,16 +2322,16 @@ if HAS_LIFELINES:
         kmf_high.plot_survival_function(ax=ax, ci_show=False, color=COLOR_UP)
         kmf_low.plot_survival_function(ax=ax, ci_show=False, color=COLOR_DOWN)
         ax.set_title(gene, fontsize=9, fontweight="bold")
-        ax.set_xlabel("Dev. stage"); ax.set_ylabel("Survival prob.")
+        ax.set_xlabel("Dev. stage"); ax.set_ylabel("Stage-wise association prob.")
         from lifelines.statistics import logrank_test
         lr = logrank_test(pseudo_time[high], pseudo_time[~high], event[high], event[~high])
         km_results.append({"Gene":gene, "logrank_p":lr.p_value})
-    plt.suptitle(f"Kaplan-Meier Survival Curves  [{_PALETTE_NAME}]", fontsize=14, fontweight="bold")
+    plt.suptitle(f"Kaplan-Meier-style Stage Association Curves (exploratory; not survival)  [{_PALETTE_NAME}]", fontsize=14, fontweight="bold")
     plt.tight_layout(rect=[0,0,1,0.96])
     plt.savefig("output/survival_analysis/kaplan_meier_top_genes.pdf", dpi=300); plt.close()
     pd.DataFrame(km_results).to_csv("output/survival_analysis/km_logrank_results.csv", index=False)
 
-    print("\nFitting LASSO Cox model...")
+    print("\nFitting LASSO-penalised Cox model on stage pseudo-time (exploratory; not a survival model of real events)...")
     from sklearn.preprocessing import StandardScaler
     scaler = StandardScaler()
     X_scaled = pd.DataFrame(scaler.fit_transform(X_top), columns=X_top.columns, index=X_top.index)
@@ -2282,29 +2348,32 @@ if HAS_LIFELINES:
         colors = [COLOR_UP if c > 0 else COLOR_DOWN for c in plot_data["coef"]]
         ax.barh(range(plot_n), plot_data["coef"].values[::-1], color=colors[::-1], edgecolor="white")
         ax.set_yticks(range(plot_n)); ax.set_yticklabels(plot_data.index[::-1], fontsize=7)
-        ax.set_xlabel("LASSO Cox Coefficient")
-        ax.set_title(f"LASSO Cox — Developmental Risk Factors  [{_PALETTE_NAME}]")
+        ax.set_xlabel("LASSO Cox coefficient (pseudo-time association)")
+        ax.set_title(f"LASSO Cox on Developmental Pseudo-time — Exploratory Association, not Survival Risk  [{_PALETTE_NAME}]")
         ax.axvline(0, color="#555555", linewidth=0.5)
         plt.tight_layout()
-        plt.savefig("output/survival_analysis/lasso_cox_coefficients.pdf", dpi=300); plt.close()        ci = concordance_index(pseudo_time, -cph.predict_partial_hazard(
+        plt.savefig("output/survival_analysis/lasso_cox_coefficients.pdf", dpi=300); plt.close()
+        ci = concordance_index(pseudo_time, -cph.predict_partial_hazard(
             X_scaled.drop(columns=["T","E"])).values.ravel(), event)
-        print(f"  C-index: {ci:.3f}")
+        print(f"  Concordance of the pseudo-time ordering: {ci:.3f}")
     except Exception as e:
-        print(f"  LASSO Cox failed: {e}. Running univariate Cox fallback...")
+        print(f"  LASSO Cox failed: {e}. Running univariate Cox fallback on pseudo-time (exploratory)...")
         uni_results = []
         for gene in list(X_top.columns)[:200]:
             try:
                 df_uni = pd.DataFrame({"T":pseudo_time, "E":event, gene:X_scaled[gene]})
                 cph_uni = CoxPHFitter(); cph_uni.fit(df_uni, duration_col="T", event_col="E")
                 s = cph_uni.summary.iloc[0]
-                uni_results.append({"Gene":gene, "coef":s["coef"], "HR":s["exp(coef)"], "p":s["p"]})
+                # exp_coef is reported for interpretability only; it is NOT a
+                # hazard ratio (pseudo-time model, no real event data).
+                uni_results.append({"Gene":gene, "coef":s["coef"], "exp_coef":s["exp(coef)"], "p":s["p"]})
             except: pass
         if uni_results:
             pd.DataFrame(uni_results).sort_values("p").to_csv(
                 "output/survival_analysis/univariate_cox_results.csv", index=False)
 else:
     from scipy.stats import spearmanr
-    print("\nUsing Spearman correlation as proxy...")
+    print("\nUsing Spearman correlation against developmental pseudo-time as an exploratory stage-association proxy...")
     surv_rows = []
     for gene in X_top.columns:
         rho, pval = spearmanr(X_top[gene].values, pseudo_time)
@@ -2313,14 +2382,16 @@ else:
     from statsmodels.stats.multitest import multipletests
     _, padj, _, _ = multipletests(surv_df["pvalue"], method="fdr_bh")
     surv_df["padj"] = padj
+    # File name kept for backward compatibility; contents are an exploratory
+    # stage-wise association ranking, NOT survival statistics.
     surv_df.to_csv("output/survival_analysis/pseudo_survival_ranking.csv", index=False)
 
-print("\nSurvival analysis completed")
+print("\nStage-wise association analysis completed (exploratory; not survival analysis)")
 PYTHON_EOF
 
     python3 $TEMP_DIR/survival_analysis.py > $LOG_DIR/advanced/survival.log 2>&1
-    if [ $? -eq 0 ]; then log_info "Survival analysis completed"
-    else log_warn "Survival analysis had issues. Check: $LOG_DIR/advanced/survival.log"; fi
+    if [ $? -eq 0 ]; then log_info "Stage-wise association analysis completed (exploratory; not survival analysis)"
+    else log_warn "Stage-wise association analysis had issues. Check: $LOG_DIR/advanced/survival.log"; fi
 }
 
 ################################################################################
@@ -2330,7 +2401,8 @@ PYTHON_EOF
 run_cerna_network() {
     log_step "=== ceRNA regulatory network ==="
 
-    cat > $TEMP_DIR/cerna_network.py << PYTHON_EOF#!/usr/bin/env python3
+    cat > $TEMP_DIR/cerna_network.py << PYTHON_EOF
+#!/usr/bin/env python3
 """ceRNA network with journal-quality palette."""
 import os, sys, re, warnings
 import pandas as pd
@@ -2374,7 +2446,8 @@ for lnc in top_lnc:
     lnc_vals = X[lnc].values
     for mrna in top_mrna:
         mrna_vals = X[mrna].values
-        if len(lnc_vals) < 3: continue        r, p = pearsonr(lnc_vals, mrna_vals)
+        if len(lnc_vals) < 3: continue
+        r, p = pearsonr(lnc_vals, mrna_vals)
         if abs(r) >= cor_threshold and p < 0.05:
             edges.append({"lncRNA":lnc, "mRNA":mrna, "correlation":round(r,4),
                           "pvalue":p, "type":"ceRNA"})
@@ -2418,7 +2491,8 @@ if edges:
         fig, ax = plt.subplots(figsize=(14, 10))
         pos = nx.spring_layout(G, k=0.3, iterations=50, seed=42)
         nx.draw_networkx_edges(G, pos, alpha=0.15, ax=ax)
-        nx.draw_networkx_nodes(G, pos, node_color=node_colors,                               node_size=node_sizes, alpha=0.7, ax=ax)
+        nx.draw_networkx_nodes(G, pos, node_color=node_colors,
+                               node_size=node_sizes, alpha=0.7, ax=ax)
         hub_labels = {n: n for n in top_hubs.head(15)["node"]}
         nx.draw_networkx_labels(G, pos, hub_labels, font_size=6, ax=ax)
         ax.set_title(f"ceRNA Regulatory Network  [{_PALETTE_NAME}]", fontsize=14, fontweight="bold")
@@ -2462,7 +2536,8 @@ cat(strrep("=",80),"\n\n")
 suppressPackageStartupMessages({ library(dplyr); library(ggplot2); library(pheatmap) })
 
 if (!requireNamespace("ConsensusClusterPlus", quietly=TRUE)) {
-    if (!requireNamespace("BiocManager", quietly=TRUE))        install.packages("BiocManager", repos="https://cloud.r-project.org")
+    if (!requireNamespace("BiocManager", quietly=TRUE))
+        install.packages("BiocManager", repos="https://cloud.r-project.org")
     BiocManager::install("ConsensusClusterPlus", ask=FALSE, update=FALSE)
 }
 library(ConsensusClusterPlus)
@@ -2506,6 +2581,7 @@ sample_order <- samples\$sample_id[order(samples\$cluster, samples\$group)]
 # Heatmap with journal palette
 ann_colors <- list(Cluster = setNames(journal_palette[1:length(unique(samples\$cluster))],
                                        sort(unique(samples\$cluster))))
+
 pdf(sprintf("output/consensus_clustering/subtype_heatmap_k%d.pdf", best_k), width=12, height=10)
 pheatmap(mat_scaled[1:min(100, nrow(mat_scaled)), sample_order],
          annotation_col=ann_col, annotation_colors=ann_colors,
@@ -2551,6 +2627,7 @@ R_EOF
 
 run_timeseries_analysis() {
     log_step "=== Time-series analysis with ML prediction ==="
+
     cat > $TEMP_DIR/timeseries_ml.R << R_EOF
 $(generate_r_palette_block)
 
@@ -2594,7 +2671,8 @@ sig <- as.data.frame(res) %>%
     arrange(padj)
 
 write.table(sig, "output/time_series/significant_timeseries_genes.txt",
-            sep="\t", quote=FALSE, row.names=FALSE)cat(sprintf("LRT-significant time-dependent genes: %d\n", nrow(sig)))
+            sep="\t", quote=FALSE, row.names=FALSE)
+cat(sprintf("LRT-significant time-dependent genes: %d\n", nrow(sig)))
 
 # ---- Figure 1: Temporal-cluster heatmap of top LRT genes ----
 if (nrow(sig) >= 10) {
@@ -2639,6 +2717,7 @@ p_pca <- ggplot(pca_data, aes(PC1, PC2, color=group)) +
     ylab(sprintf("PC2: %d%% variance", percentVar[2])) +
     ggtitle(sprintf("Developmental trajectory (PCA)  [%s]", palette_name)) +
     theme_bw(base_size=12) + theme(legend.title=element_blank())
+
 ggsave("output/time_series/timeseries_pca_trajectory.pdf", p_pca, width=8, height=6)
 ggsave("output/time_series/timeseries_pca_trajectory.png", p_pca, width=8, height=6, dpi=150)
 
@@ -2649,6 +2728,9 @@ gv <- apply(nc, 1, var)
 top_g <- names(sort(gv, decreasing=TRUE)[1:min(500, length(gv))])
 ml_f <- ml_data[, c(top_g, "stage")]
 
+# Fixed seed: the train/test partition is stochastic but operates on REAL input
+# data (this is not a synthetic-data fallback), so a fixed seed is kept for
+# reproducibility.
 set.seed(42)
 idx <- createDataPartition(ml_f\$stage, p=0.7, list=FALSE)
 rf <- randomForest(as.factor(stage) ~ ., data=ml_f[idx,], importance=TRUE, ntree=500)
@@ -2682,7 +2764,8 @@ png("output/time_series/top_developmental_factors.png", width=1000, height=800, 
 par(mar=c(5,10,4,2))
 barplot(rev(top20\$importance), names.arg=rev(top20\$gene_id), horiz=TRUE, las=1,
         main=sprintf("Top 20 Developmental Factors [%s]", palette_name),
-        xlab="Mean Decrease in Gini", col=rev(journal_palette[1:min(20, length(journal_palette))]))dev.off()
+        xlab="Mean Decrease in Gini", col=rev(journal_palette[1:min(20, length(journal_palette))]))
+dev.off()
 
 cat("\nTime-Series completed\n")
 R_EOF
@@ -2726,7 +2809,8 @@ sft <- pickSoftThreshold(datExpr, powerVector=powers, verbose=5)
 pdf("output/wgcna/scale_free_topology.pdf", width=12, height=5)
 par(mfrow=c(1,2))
 plot(sft\$fitIndices[,1], -sign(sft\$fitIndices[,3])*sft\$fitIndices[,2],
-     xlab="Power", ylab="R²", type="n", main="Scale Independence")text(sft\$fitIndices[,1], -sign(sft\$fitIndices[,3])*sft\$fitIndices[,2],
+     xlab="Power", ylab="R²", type="n", main="Scale Independence")
+text(sft\$fitIndices[,1], -sign(sft\$fitIndices[,3])*sft\$fitIndices[,2],
      labels=powers, col=color_up); abline(h=0.9, col=color_down)
 plot(sft\$fitIndices[,1], sft\$fitIndices[,5],
      xlab="Power", ylab="Mean Connectivity", type="n", main="Connectivity")
@@ -2771,6 +2855,7 @@ R_EOF
     if [ $? -eq 0 ]; then log_info "WGCNA completed"
     else log_warn "WGCNA had issues. Check: $LOG_DIR/wgcna/wgcna.log"; fi
 }
+
 ################################################################################
 # ALTERNATIVE SPLICING (rMATS)
 ################################################################################
@@ -2814,7 +2899,8 @@ while IFS=$'\t' read -r group sample_id fastq1 fastq2; do
     fi
 done < <(tail -n +2 samples.txt)
 
-for group in "${!GROUP_BAMS[@]}"; do    echo "${GROUP_BAMS[$group]}" > "output/alternative_splicing/bam_lists/${group}.txt"
+for group in "${!GROUP_BAMS[@]}"; do
+    echo "${GROUP_BAMS[$group]}" > "output/alternative_splicing/bam_lists/${group}.txt"
     echo "  Group $group: $(echo "${GROUP_BAMS[$group]}" | tr ',' '\n' | wc -l) BAM files"
     echo "    -> $(cat output/alternative_splicing/bam_lists/${group}.txt)"
 done
@@ -2858,7 +2944,8 @@ for ((i=0; i<${#groups[@]}; i++)); do
         n_comparisons=$((n_comparisons + 1))
         outdir="output/alternative_splicing/${g1}_vs_${g2}"
         rm -rf "$outdir/tmp"
-        mkdir -p "$outdir" "$outdir/tmp"        echo ""
+        mkdir -p "$outdir" "$outdir/tmp"
+        echo ""
         echo "  ── Running rMATS: ${g1} vs ${g2} ──"
         echo "    b1: $(cat $b1)"
         echo "    b2: $(cat $b2)"
@@ -2902,7 +2989,8 @@ import pandas as pd
 import numpy as np
 warnings.filterwarnings("ignore")
 import matplotlib
-matplotlib.use("Agg")import matplotlib.pyplot as plt
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import seaborn as sns
 
 $(generate_python_palette_block)
@@ -2946,7 +3034,8 @@ for comp_dir in comp_dirs:
 
     for etype in EVENT_TYPES:
         # rMATS uses JCEC (junction + exon count) files as the primary output
-        jcec_file = os.path.join(comp_dir, f"{etype}.MATS.JCEC.txt")        jc_file   = os.path.join(comp_dir, f"{etype}.MATS.JC.txt")
+        jcec_file = os.path.join(comp_dir, f"{etype}.MATS.JCEC.txt")
+        jc_file   = os.path.join(comp_dir, f"{etype}.MATS.JC.txt")
         result_file = jcec_file if os.path.exists(jcec_file) else jc_file
 
         if not os.path.exists(result_file):
@@ -2990,7 +3079,8 @@ for comp_dir in comp_dirs:
                 volcano_data[comp] = []
             volcano_data[comp].append(df_v)
 
-        # Collect significant events with inclusion levels for heatmap        if not sig.empty and "IncLevel1" in sig.columns and "IncLevel2" in sig.columns:
+        # Collect significant events with inclusion levels for heatmap
+        if not sig.empty and "IncLevel1" in sig.columns and "IncLevel2" in sig.columns:
             for _, row in sig.head(10).iterrows():
                 gene_name = str(row.get("GeneID", row.get("geneSymbol", "")))
                 ev_id = f"{gene_name}|{etype}"
@@ -3034,7 +3124,8 @@ despine_ax(ax)
 
 # Significant events (right panel)
 ax = axes[1]
-bottoms = np.zeros(len(comps))for etype in EVENT_TYPES:
+bottoms = np.zeros(len(comps))
+for etype in EVENT_TYPES:
     vals = []
     for comp in comps:
         sub = summary_df[(summary_df["Comparison"]==comp) & (summary_df["Event_Type"]==etype)]
@@ -3078,7 +3169,8 @@ if volcano_data:
             if sub.empty:
                 continue
             ax.scatter(sub["dpsi"], sub["neg_log10_fdr"],
-                       s=12, alpha=0.6, c=as_color_map[etype],                       edgecolors="none", label=f"{etype} ({len(sub):,})",
+                       s=12, alpha=0.6, c=as_color_map[etype],
+                       edgecolors="none", label=f"{etype} ({len(sub):,})",
                        rasterized=True)
 
         ax.axhline(-np.log10(fdr_cut), color="#888888", ls="--", lw=0.6, alpha=0.7)
@@ -3122,7 +3214,8 @@ if volcano_data:
         plt.suptitle(f"ΔΨ Volcano — All Comparisons  [{_PALETTE_NAME}]",
                       fontsize=13, fontweight="bold", y=1.01)
         plt.tight_layout()
-        plt.savefig(f"{as_dir}/all_dpsi_volcano_combined.pdf", dpi=300)        plt.close()
+        plt.savefig(f"{as_dir}/all_dpsi_volcano_combined.pdf", dpi=300)
+        plt.close()
 
 # ══════════════════════════════════════════════════════════════
 # 3. HEATMAP of significant splicing events
@@ -3166,7 +3259,8 @@ if all_sig_events:
                for et in EVENT_TYPES if et in row_type.values]
     g.ax_heatmap.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.06, 1.0),
                          fontsize=6.5, title="Event Type", title_fontsize=7.5, framealpha=0.9)
-    plt.savefig(f"{as_dir}/AS_heatmap.pdf", dpi=300, bbox_inches="tight")    plt.savefig(f"{as_dir}/AS_heatmap.png", dpi=200, bbox_inches="tight")
+    plt.savefig(f"{as_dir}/AS_heatmap.pdf", dpi=300, bbox_inches="tight")
+    plt.savefig(f"{as_dir}/AS_heatmap.png", dpi=200, bbox_inches="tight")
     plt.close()
     print(f"  AS heatmap: {len(heat_pivot)} events × {len(heat_pivot.columns)} comparisons")
 
@@ -3210,7 +3304,8 @@ PYTHON_EOF
     python3 $TEMP_DIR/as_visualization.py > $LOG_DIR/advanced/as_visualization.log 2>&1 || \
         log_warn "AS visualization had issues. Check: $LOG_DIR/advanced/as_visualization.log"
 
-    log_info "Alternative splicing completed"}
+    log_info "Alternative splicing completed"
+}
 
 ################################################################################
 # APA ANALYSIS
@@ -3254,7 +3349,8 @@ for _, row in samples.iterrows():
     for gid, utrs in utr_regions.items():
         utr_cov[gid][s] = sum(bam.count(u['chrom'],u['start'],u['end']) for u in utrs)
     bam.close()
-cov_df = pd.DataFrame(utr_cov).T.fillna(0)cov_df.to_csv("output/apa_analysis/utr_coverage_matrix.txt", sep="\t")
+cov_df = pd.DataFrame(utr_cov).T.fillna(0)
+cov_df.to_csv("output/apa_analysis/utr_coverage_matrix.txt", sep="\t")
 groups = samples['group'].unique(); apa_res = []
 for i, g1 in enumerate(groups):
     for g2 in groups[i+1:]:
@@ -3298,7 +3394,8 @@ import seaborn as sns
 
 $(generate_python_palette_block)
 
-print("=" * 80)print(f"APA Visualization  [{_PALETTE_NAME} palette]")
+print("=" * 80)
+print(f"APA Visualization  [{_PALETTE_NAME} palette]")
 print("=" * 80)
 
 apa_dir = "output/apa_analysis"
@@ -3343,6 +3440,7 @@ for comp in comparisons:
     sub.loc[(sub["padj"] < 0.05) & (sub["log2fc"] < -0.5), "category"] = "Shortened"
     n_len  = (sub["category"] == "Lengthened").sum()
     n_short = (sub["category"] == "Shortened").sum()
+
     color_map = {"Lengthened": COLOR_UP, "Shortened": COLOR_DOWN, "NS": COLOR_NS}
     fig, ax = plt.subplots(figsize=(6.5, 5.5))
     for cat in ["NS", "Shortened", "Lengthened"]:
@@ -3386,7 +3484,8 @@ if not apa_sig.empty and "comparison" in apa_sig.columns:
         sub = apa_sig[apa_sig["comparison"] == comp]
         n_len  = (sub["log2fc"] > 0).sum()
         n_short = (sub["log2fc"] < 0).sum()
-        bar_data.append({"Comparison": comp.replace("_", " "),                          "Lengthened": n_len, "Shortened": n_short})
+        bar_data.append({"Comparison": comp.replace("_", " "),
+                          "Lengthened": n_len, "Shortened": n_short})
     bdf = pd.DataFrame(bar_data)
 
     fig, ax = plt.subplots(figsize=(max(5, len(bdf)*1.4), 4.5))
@@ -3430,7 +3529,8 @@ if os.path.exists(cov_file):
 
             for idx, gene in enumerate(top_genes):
                 ax = axes_flat[idx]
-                vals = cov.loc[gene, valid_samples]                plot_data = pd.DataFrame({"coverage": vals.values,
+                vals = cov.loc[gene, valid_samples]
+                plot_data = pd.DataFrame({"coverage": vals.values,
                                            "group": [group_map.get(s,"?") for s in valid_samples]})
                 unique_groups = sorted(plot_data["group"].unique())
                 group_colors = {g: PALETTE[i % len(PALETTE)] for i, g in enumerate(unique_groups)}
@@ -3474,7 +3574,8 @@ if not apa_sig.empty and len(apa_sig) > 1:
                         linewidths=0.2, linecolor="#F0F0F0",
                         xticklabels=True, yticklabels=True,
                         cbar_kws={"label": "log₂FC (3'UTR)", "shrink": 0.6},
-                        dendrogram_ratio=(0.08, 0.1))    g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_yticklabels(), fontsize=6, fontstyle="italic")
+                        dendrogram_ratio=(0.08, 0.1))
+    g.ax_heatmap.set_yticklabels(g.ax_heatmap.get_yticklabels(), fontsize=6, fontstyle="italic")
     g.ax_heatmap.set_xticklabels(g.ax_heatmap.get_xticklabels(), fontsize=8, rotation=35, ha="right")
     g.fig.suptitle(f"APA Events Heatmap  [{_PALETTE_NAME}]",
                     fontsize=13, fontweight="bold", y=1.02)
@@ -3518,7 +3619,8 @@ bcftools merge -Oz -o output/rna_editing/merged_variants.vcf.gz output/rna_editi
 bcftools index output/rna_editing/merged_variants.vcf.gz || exit 0
 bcftools view -i 'REF="A" && ALT="G"' output/rna_editing/merged_variants.vcf.gz | \
     bcftools view -i 'QUAL>20 && INFO/DP>10' -Oz -o output/rna_editing/editing_candidates_A_to_G.vcf.gz
-bcftools view -i 'REF="C" && ALT="T"' output/rna_editing/merged_variants.vcf.gz | \    bcftools view -i 'QUAL>20 && INFO/DP>10' -Oz -o output/rna_editing/editing_candidates_C_to_U.vcf.gz
+bcftools view -i 'REF="C" && ALT="T"' output/rna_editing/merged_variants.vcf.gz | \
+    bcftools view -i 'QUAL>20 && INFO/DP>10' -Oz -o output/rna_editing/editing_candidates_C_to_U.vcf.gz
 bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\t%QUAL\t%INFO/DP[\t%GT]\n' \
     output/rna_editing/editing_candidates_A_to_G.vcf.gz > output/rna_editing/A_to_G_editing_sites.txt
 bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\t%QUAL\t%INFO/DP[\t%GT]\n' \
@@ -3562,7 +3664,8 @@ ctou_file = os.path.join(edit_dir, "C_to_U_editing_sites.txt")
 edit_types = {}
 for label, path in [("A→G (A-to-I)", atog_file), ("C→U (C-to-U)", ctou_file)]:
     if os.path.exists(path):
-        try:            # columns: CHROM, POS, REF, ALT, QUAL, DP, [GT per sample...]
+        try:
+            # columns: CHROM, POS, REF, ALT, QUAL, DP, [GT per sample...]
             df = pd.read_csv(path, sep="\t", header=None)
             if not df.empty:
                 df.columns = ["chrom", "pos", "ref", "alt", "qual", "dp"] + \
@@ -3606,7 +3709,8 @@ if all_variants is not None and "ref" in all_variants.columns and "alt" in all_v
 
     if not type_counts.empty:
         fig, ax = plt.subplots(figsize=(max(6, len(type_counts)*0.7), 5))
-        colors = [COLOR_UP if "A→G" in t else COLOR_DOWN if "C→T" in t else                  PALETTE[i % len(PALETTE)] for i, t in enumerate(type_counts.index)]
+        colors = [COLOR_UP if "A→G" in t else COLOR_DOWN if "C→T" in t else
+                  PALETTE[i % len(PALETTE)] for i, t in enumerate(type_counts.index)]
         bars = ax.bar(range(len(type_counts)), type_counts.values,
                        color=colors, edgecolor="white", linewidth=0.5, alpha=0.85)
         ax.set_xticks(range(len(type_counts)))
@@ -3650,7 +3754,8 @@ elif edit_types:
 combined_sites = pd.concat(list(edit_types.values()), ignore_index=True) if edit_types else None
 
 if combined_sites is not None and "chrom" in combined_sites.columns and len(combined_sites) > 0:
-    chrom_counts = combined_sites["chrom"].value_counts().head(30)    fig, ax = plt.subplots(figsize=(max(7, len(chrom_counts)*0.4), 5))
+    chrom_counts = combined_sites["chrom"].value_counts().head(30)
+    fig, ax = plt.subplots(figsize=(max(7, len(chrom_counts)*0.4), 5))
     colors = palette_cycle(len(chrom_counts))
     ax.bar(range(len(chrom_counts)), chrom_counts.values,
            color=colors, edgecolor="white", linewidth=0.4, alpha=0.85)
@@ -3694,7 +3799,8 @@ if combined_sites is not None and len(combined_sites) > 5:
                          color=PALETTE[1], edgecolor="white", alpha=0.8)
             axes[1].axvline(dp_vals.median(), color=PALETTE[3], ls="--", lw=1.2,
                             label=f"Median: {dp_vals.median():.0f}")
-            axes[1].set_xlabel("Read Depth", fontsize=10)            axes[1].set_ylabel("Count", fontsize=10)
+            axes[1].set_xlabel("Read Depth", fontsize=10)
+            axes[1].set_ylabel("Count", fontsize=10)
             axes[1].set_title("Read Depth at Editing Sites", fontsize=11, fontweight="bold")
             axes[1].legend(fontsize=8, framealpha=0.9)
             despine_ax(axes[1])
@@ -3738,7 +3844,8 @@ if combined_sites is not None and "pos" in combined_sites.columns and len(combin
         plt.suptitle(f"Editing Site Density Along Scaffolds  [{_PALETTE_NAME}]",
                       fontsize=13, fontweight="bold", y=1.01)
         plt.tight_layout()
-        plt.savefig(f"{edit_dir}/editing_genomic_density.pdf", dpi=300, bbox_inches="tight")        plt.savefig(f"{edit_dir}/editing_genomic_density.png", dpi=200, bbox_inches="tight")
+        plt.savefig(f"{edit_dir}/editing_genomic_density.pdf", dpi=300, bbox_inches="tight")
+        plt.savefig(f"{edit_dir}/editing_genomic_density.png", dpi=200, bbox_inches="tight")
         plt.close()
         print("  Genomic density plot saved.")
 
@@ -3782,7 +3889,8 @@ for _, row in samples.iterrows():
     bam.close()
 jdf=pd.DataFrame(jc).T.fillna(0)
 jdf=jdf[[s for s in samples['sample_id'] if s in jdf.columns]]
-jdf.to_csv("output/splicing_frequency/junction_counts.txt",sep="\t")grouped=samples.groupby('group')['sample_id'].apply(list).to_dict()
+jdf.to_csv("output/splicing_frequency/junction_counts.txt",sep="\t")
+grouped=samples.groupby('group')['sample_id'].apply(list).to_dict()
 groups=list(grouped.keys()); ds=[]
 for i,g1 in enumerate(groups):
     for g2 in groups[i+1:]:
@@ -3826,7 +3934,8 @@ import seaborn as sns
 
 $(generate_python_palette_block)
 
-print("=" * 80)print(f"Splicing Frequency Visualization  [{_PALETTE_NAME} palette]")
+print("=" * 80)
+print(f"Splicing Frequency Visualization  [{_PALETTE_NAME} palette]")
 print("=" * 80)
 
 sf_dir  = "output/splicing_frequency"
@@ -3870,7 +3979,8 @@ for comp in comparisons:
         s = sub[sub["category"] == cat]
         ax.scatter(s["delta_psi"], s["neg_log10_padj"],
                    s=10, alpha=0.5 if cat == "NS" else 0.75,
-                   c=color_map[cat], edgecolors="none",                   label=f"{cat} ({len(s):,})", rasterized=True)
+                   c=color_map[cat], edgecolors="none",
+                   label=f"{cat} ({len(s):,})", rasterized=True)
 
     ax.axhline(-np.log10(0.05), color="#888", ls="--", lw=0.6, alpha=0.7)
     ax.axvline( 10, color="#888", ls="--", lw=0.6, alpha=0.7)
@@ -3914,7 +4024,8 @@ if not bdf.empty:
     fig, ax = plt.subplots(figsize=(max(6, len(bdf)*1.5), 5))
     x = np.arange(len(bdf))
     ax.bar(x - 0.2, bdf["Increased"], 0.35, color=COLOR_UP,   edgecolor="white", label="Increased Usage")
-    ax.bar(x + 0.2, bdf["Decreased"], 0.35, color=COLOR_DOWN, edgecolor="white", label="Decreased Usage")    ax.set_xticks(x)
+    ax.bar(x + 0.2, bdf["Decreased"], 0.35, color=COLOR_DOWN, edgecolor="white", label="Decreased Usage")
+    ax.set_xticks(x)
     ax.set_xticklabels(bdf["Comparison"], rotation=30, ha="right", fontsize=8)
     ax.set_ylabel("Number of Differential Junctions")
     ax.set_title(f"Differential Junction Usage Summary  [{_PALETTE_NAME}]",
@@ -3958,6 +4069,7 @@ if os.path.exists(jc_file) and not sf_sig.empty:
             unique_groups = sorted(set(group_labels))
             group_color_map = {g: PALETTE[i % len(PALETTE)] for i, g in enumerate(unique_groups)}
             col_colors = pd.Series([group_color_map[g] for g in group_labels], index=valid_samples)
+
             fig_h = max(6, len(heat_z) * 0.2 + 2)
             fig_w = max(7, len(valid_samples) * 0.5 + 3)
             g = sns.clustermap(heat_z, cmap=CMAP_DIV, center=0,
@@ -4002,6 +4114,7 @@ if os.path.exists(jc_file):
             "n_junctions": n_junctions_per_sample.values,
             "group": [group_map.get(s, "?") for s in total_per_sample.index]
         })
+
         unique_groups = sorted(plot_data["group"].unique())
         group_colors = {g: PALETTE[i % len(PALETTE)] for i, g in enumerate(unique_groups)}
 
@@ -4047,6 +4160,7 @@ PYTHON_EOF
 ################################################################################
 # SANKEY DIAGRAMS (with journal palette)
 ################################################################################
+
 generate_sankey_diagrams() {
     log_step "=== Generating publication-grade Sankey / flow diagrams ==="
 
@@ -4091,6 +4205,7 @@ from matplotlib.patches import PathPatch, FancyBboxPatch
 import matplotlib.patches as mpatches
 
 $(generate_python_palette_block)
+
 print("=" * 80)
 print(f"Sankey / flow diagrams  [{_PALETTE_NAME} palette]")
 print("=" * 80)
@@ -4134,7 +4249,8 @@ else:
                     "GeneName":   str(r.get("gene_id", "")),
                     "KO":         str(r.get("KO", "")),
                     "Function":   str(r.get("Pathway", ""))[:48],
-                    "direction":  str(r.get("direction", "")),                })
+                    "direction":  str(r.get("direction", "")),
+                })
         except Exception:
             pass
 
@@ -4179,6 +4295,7 @@ def build_graph(df, columns):
         for _, r in grp.iterrows():
             links.append({"l": li, "src": str(r[a]), "dst": str(r[b]), "w": int(r["w"])})
     return node_val, links
+
 def order_nodes(columns, node_val, links, iterations=10):
     """Iterative barycentre sweeps to minimise edge crossings."""
     order = {}
@@ -4222,7 +4339,8 @@ def layout_nodes(columns, node_val, order, height=1.0, gap_frac=0.025):
             y -= (h + gap)
     return pos
 
-def ribbon_path(xs, xd, s0, s1, d0, d1):    """Filled cubic-Bezier ribbon between source band [s0,s1] and dest [d0,d1]."""
+def ribbon_path(xs, xd, s0, s1, d0, d1):
+    """Filled cubic-Bezier ribbon between source band [s0,s1] and dest [d0,d1]."""
     mx = (xs + xd) / 2.0
     verts = [(xs, s1), (mx, s1), (mx, d1), (xd, d1),
              (xd, d0), (mx, d0), (mx, s0), (xs, s0), (xs, s1)]
@@ -4266,7 +4384,8 @@ def draw_sankey(ax, df, columns, col_labels, layer_colors,
                 s1 = src_off[key]; s0 = s1 - h; src_off[key] = s0
                 dkey = (li + 1, lk["dst"])
                 dnv = node_val[dkey]
-                dspan = pos[dkey][1] - pos[dkey][0]                dh = (lk["w"] / dnv if dnv else 0) * dspan
+                dspan = pos[dkey][1] - pos[dkey][0]
+                dh = (lk["w"] / dnv if dnv else 0) * dspan
                 d1 = dst_off[dkey]; d0 = d1 - dh; dst_off[dkey] = d0
                 col = layer_colors[li % len(layer_colors)]
                 ax.add_patch(PathPatch(ribbon_path(xs, xd, s0, s1, d0, d1),
@@ -4310,7 +4429,8 @@ def draw_sankey(ax, df, columns, col_labels, layer_colors,
 
 # ──────────────────────────────────────────────────────────────────────────
 # 3. MAIN 4-LAYER SANKEY  (matplotlib, publication PDF + PNG)
-# ──────────────────────────────────────────────────────────────────────────print("  Drawing 4-layer Sankey (matplotlib)...")
+# ──────────────────────────────────────────────────────────────────────────
+print("  Drawing 4-layer Sankey (matplotlib)...")
 columns    = ["Comparison", "GeneName", "KO", "Function"]
 col_labels = ["Comparison", "Gene", "KEGG KO", "Function"]
 layer_cols = [PALETTE[0], PALETTE[2], PALETTE[3], PALETTE[5 % len(PALETTE)]]
@@ -4354,7 +4474,8 @@ for comp in comps[:6]:
 
 # ──────────────────────────────────────────────────────────────────────────
 # 4. COMPANION SANKEY + ENRICHMENT DOT-PLOT
-#    (gene → pathway ribbons on the left, dot plot of the same pathways right)# ──────────────────────────────────────────────────────────────────────────
+#    (gene → pathway ribbons on the left, dot plot of the same pathways right)
+# ──────────────────────────────────────────────────────────────────────────
 def gene_ratio_num(s):
     try:
         a, b = str(s).split("/")
@@ -4398,7 +4519,8 @@ for enr in enr_files[:6]:
 
     n_path = edf["Function"].nunique()
     n_gene = flow["Gene"].nunique()
-    fh = max(6.0, max(n_path, n_gene) * 0.46 + 1.6)    fig = plt.figure(figsize=(14, fh))
+    fh = max(6.0, max(n_path, n_gene) * 0.46 + 1.6)
+    fig = plt.figure(figsize=(14, fh))
     gsL = fig.add_axes([0.04, 0.08, 0.52, 0.84])   # Sankey panel
     gsR = fig.add_axes([0.62, 0.08, 0.30, 0.84])   # dot-plot panel
 
@@ -4442,7 +4564,8 @@ for enr in enr_files[:6]:
         plt.savefig(os.path.join(sankey_dir, "enrichment_sankey_dotplot.pdf"),
                     bbox_inches="tight")
     plt.close()
-    made_dotplot = True    print(f"  Sankey + dot-plot companion: {comp}")
+    made_dotplot = True
+    print(f"  Sankey + dot-plot companion: {comp}")
 
 # ──────────────────────────────────────────────────────────────────────────
 # 5. INTERACTIVE pyecharts SANKEY  (locked layer depths, gradient flows)
@@ -4486,7 +4609,8 @@ try:
         .set_global_opts(
             title_opts=opts.TitleOpts(
                 title=f"DEG Functional-Enrichment Sankey  [{_PALETTE_NAME}]",
-                subtitle="Comparison → Gene → KEGG KO → Function   ·   hover a node to trace its flow",                pos_top="1.5%", pos_left="center",
+                subtitle="Comparison → Gene → KEGG KO → Function   ·   hover a node to trace its flow",
+                pos_top="1.5%", pos_left="center",
                 title_textstyle_opts=opts.TextStyleOpts(font_size=17, font_weight="bold")))
     )
     chart.render(os.path.join(sankey_dir, "enrichment_sankey.html"))
@@ -4530,7 +4654,8 @@ generate_comprehensive_report() {
     if [ -n "$converter" ]; then
         while IFS= read -r pdf; do
             local base="${pdf%.pdf}"
-            local png="${base}.png"            if [ ! -f "$png" ]; then
+            local png="${base}.png"
+            if [ ! -f "$png" ]; then
                 if [ "$converter" = "pdftoppm" ]; then
                     pdftoppm -png -r 150 -singlefile "$pdf" "$base" 2>/dev/null || true
                 else
@@ -4574,7 +4699,8 @@ def _norm(p):
         return str(p)
 
 def b64_png(path: Path) -> str:
-    """Return a data: URI for a PNG file, or '' if missing."""    if not path.exists():
+    """Return a data: URI for a PNG file, or '' if missing."""
+    if not path.exists():
         return ""
     try:
         with open(path, "rb") as fh:
@@ -4618,7 +4744,8 @@ def read_tsv_head(path, n=10):
         with open(p, encoding="utf-8", errors="replace") as fh:
             for i, line in enumerate(fh):
                 if i > n: break
-                rows.append(line.rstrip("\n").split(sep))    except Exception:
+                rows.append(line.rstrip("\n").split(sep))
+    except Exception:
         return None
     return rows
 
@@ -4662,7 +4789,8 @@ def section(num, anchor, title, body):
 def principle(text):
     return f'<div class="principle"><strong>Methodological principle.</strong> {text}</div>'
 
-# ----------------------------------------------------------------------------# Provenance helpers — log discovery & figure auto-discovery
+# ----------------------------------------------------------------------------
+# Provenance helpers — log discovery & figure auto-discovery
 # ----------------------------------------------------------------------------
 def discover_logs():
     """Recursively collect every *.log file under LOG_DIR, classified by status."""
@@ -4706,6 +4834,7 @@ def collapsible(summary, inner, open_=False):
     op = " open" if open_ else ""
     return (f'<details class="logbox"{op}><summary>{html.escape(summary)}</summary>'
             f'<div class="logbody">{inner}</div></details>')
+
 def discover_figures():
     """Glob every PNG/PDF under OUT, return those not already embedded in a section."""
     if not OUT.exists():
@@ -4750,7 +4879,8 @@ def s_annotation():
         "to call coding genes, with optional tRNA scanning. The output GFF "
         "feeds downstream quantification."
     )
-    if stats.exists():        rows = read_tsv_head(stats, n=200)
+    if stats.exists():
+        rows = read_tsv_head(stats, n=200)
         body += "<h4>Annotation statistics</h4>" + html_table(rows)
     body += figure(
         "output/genome_annotation/annotation_summary_plots.png",
@@ -4794,7 +4924,8 @@ def s_quantification():
         "(<code>-g</code>, e.g. gene_id / Parent / ID), so the same step works unmodified across "
         "annotation styles. Both raw counts and TPM-normalized matrices are exported."
     )
-    settings = Path("output/quantification/featurecounts_settings.txt")    if settings.exists():
+    settings = Path("output/quantification/featurecounts_settings.txt")
+    if settings.exists():
         try:
             txt = settings.read_text(encoding="utf-8", errors="replace").strip()
         except Exception:
@@ -4838,7 +4969,8 @@ def s_de():
         body += figure(
             str(v),
             f"Volcano plot for contrast {comp}: −log<sub>10</sub>(FDR) vs log<sub>2</sub>(fold change).",
-            "Genes in the upper-left and upper-right corners are significantly down- and up-regulated. "            f"Horizontal threshold marks FDR = {PADJ}; vertical thresholds mark |log<sub>2</sub>FC| = {L2FC}. "
+            "Genes in the upper-left and upper-right corners are significantly down- and up-regulated. "
+            f"Horizontal threshold marks FDR = {PADJ}; vertical thresholds mark |log<sub>2</sub>FC| = {L2FC}. "
             "A symmetric cloud indicates balanced regulation; a skewed cloud points to global activation or repression."
         )
 
@@ -4882,8 +5014,11 @@ def s_eggnog():
 def s_ml():
     body = principle(
         "Eight classifiers (logistic regression, SVM, random forest, gradient boosting, XGBoost, "
-        "LightGBM, k-NN, naive Bayes) are trained with 5-fold cross-validation on TPM features, "        "compared by AUC/accuracy/F1, then combined with recursive feature elimination (RFE) and "
-        "a Cox-like importance ranking to identify consensus regulators robust across algorithms."
+        "LightGBM, k-NN, naive Bayes) are trained with 5-fold cross-validation on TPM features, "
+        "compared by AUC/accuracy/F1, then combined with recursive feature elimination (RFE) and "
+        "a stage-wise association ranking (Spearman correlation against the ordinal developmental "
+        "stage ordering — exploratory, NOT survival analysis) to identify consensus regulators "
+        "robust across algorithms."
     )
     body += figure(
         "output/machine_learning/model_comparison.png",
@@ -4926,26 +5061,30 @@ def s_ml():
     if rows:
         body += "<h4>Top 10 consensus key regulators</h4>" + html_table(rows)
     return body
+
 def s_survival():
     body = principle(
-        "Treating developmental progression as a pseudo-time event, Kaplan-Meier curves stratify samples "
-        "by high/low expression of candidate genes (median split, log-rank test). A LASSO-penalised Cox "
-        "proportional-hazards model then jointly selects a sparse multi-gene signature predictive of stage "
-        "transition, controlling for collinearity across the transcriptome."
+        "Developmental stage is used as an ordinal pseudo-time, NOT as survival time — this section is an "
+        "exploratory stage-wise association ranking, NOT survival analysis. Kaplan-Meier-style curves stratify "
+        "samples by high/low expression of candidate genes (median split, log-rank test on the stage "
+        "ordering) and a LASSO-penalised Cox model is fitted to the same ordinal pseudo-time. Both describe "
+        "association of gene expression with developmental progression only; they do not estimate survival, "
+        "hazard ratios, or prognosis."
     )
     body += figure(
         "output/survival_analysis/kaplan_meier_top_genes.png",
-        "Kaplan–Meier curves for top stage-associated genes.",
-        "Separated curves with small log-rank p-values mark genes whose expression cleanly stratifies "
-        "samples by developmental progression. Curves that overlap suggest the gene is informative but "
-        "not by itself prognostic.",
+        "Kaplan-Meier-style curves for top stage-associated genes (exploratory; not survival).",
+        "Separated curves with small log-rank p-values indicate genes whose expression tracks the "
+        "developmental ordering of the samples; overlapping curves indicate weak association. These curves "
+        "are a visualisation of stage association only and carry no survival or prognostic interpretation.",
         fallback_pdf="output/survival_analysis/kaplan_meier_top_genes.pdf"
     )
     body += figure(
         "output/survival_analysis/lasso_cox_coefficients.png",
-        "LASSO-Cox regression coefficient path / final non-zero coefficients.",
-        "Genes retained at the optimal λ are the multi-gene signature. Coefficient sign indicates "
-        "direction: positive = associated with progression, negative = associated with persistence in early stage.",
+        "LASSO-penalised Cox coefficients fitted to developmental pseudo-time (exploratory association).",
+        "Genes retained at the optimal λ form a multi-gene signature associated with the developmental "
+        "ordering. Coefficient sign indicates direction only (positive = later-stage trend, negative = "
+        "earlier-stage trend); it is not a hazard ratio.",
         fallback_pdf="output/survival_analysis/lasso_cox_coefficients.pdf"
     )
     return body
@@ -4970,7 +5109,8 @@ def s_cerna():
         body += "<h4>Top 10 ceRNA hubs</h4>" + html_table(hubs)
     return body
 
-def s_consensus():    body = principle(
+def s_consensus():
+    body = principle(
         "<em>ConsensusClusterPlus</em> performs unsupervised molecular subtyping: it repeatedly subsamples "
         f"(here {os.environ.get('CC_REPS','500')} iterations) features and samples, clusters each subsample, "
         "and aggregates pairwise co-clustering frequencies. Stable subtypes correspond to k values whose "
@@ -5014,7 +5154,8 @@ def s_timeseries():
     if metrics.exists():
         try:
             kv = dict(line.strip().split("\t",1) for line in open(metrics) if "\t" in line)
-            body += ('<p class="metric">Random Forest: '                     f'OOB error = <strong>{kv.get("oob_error","?")}</strong>, '
+            body += ('<p class="metric">Random Forest: '
+                     f'OOB error = <strong>{kv.get("oob_error","?")}</strong>, '
                      f'held-out accuracy = <strong>{kv.get("test_accuracy","?")}</strong></p>')
         except Exception:
             pass
@@ -5058,7 +5199,8 @@ def s_wgcna():
         "lowest power compatible with the scale-free criterion to preserve information.",
         fallback_pdf="output/wgcna/scale_free_topology.pdf"
     )
-    body += figure(        "output/wgcna/gene_dendrogram_and_modules.png",
+    body += figure(
+        "output/wgcna/gene_dendrogram_and_modules.png",
         "Gene clustering dendrogram with module colour assignments.",
         "Each leaf is a gene; coloured bands underneath show module membership. Grey = unassigned. "
         "The biological-meaningfulness of modules is then assessed in the module-trait heatmap.",
@@ -5102,7 +5244,8 @@ def s_splicing():
     for v in vols[:2]:
         comp = v.stem.replace("_dpsi_volcano", "")
         body += figure(
-            str(v),            f"ΔPSI volcano for contrast {comp}.",
+            str(v),
+            f"ΔPSI volcano for contrast {comp}.",
             "X-axis = ΔPSI (change in percent-spliced-in); Y-axis = −log<sub>10</sub>(FDR). Events in the "
             "upper-left/right are the strongest stage-specific splicing switches and merit RT-PCR validation."
         )
@@ -5146,7 +5289,8 @@ def s_apa():
         "output/apa_analysis/APA_heatmap.png",
         "Heatmap of top APA events across all samples.",
         "Rows = events (z-scored PDUI); columns = samples. Group-aligned blocks confirm reproducibility "
-        "of the 3′-UTR remodelling signal.",        fallback_pdf="output/apa_analysis/APA_heatmap.pdf"
+        "of the 3′-UTR remodelling signal.",
+        fallback_pdf="output/apa_analysis/APA_heatmap.pdf"
     )
     return body
 
@@ -5190,7 +5334,8 @@ def s_editing():
 
 def s_splicfreq():
     body = principle(
-        "Beyond canonical AS event categories, we quantify junction-usage frequency directly from "        "spliced-alignment tags and test for differential junction usage between groups. This catches "
+        "Beyond canonical AS event categories, we quantify junction-usage frequency directly from "
+        "spliced-alignment tags and test for differential junction usage between groups. This catches "
         "novel and cryptic junctions that rMATS event classes miss."
     )
     body += figure(
@@ -5234,7 +5379,8 @@ def s_sankey():
         "the canonical bioinformatics enrichment figure."
     )
     body += figure(
-        "output/figures/enrichment_sankey.png",        "Four-layer Sankey integrating DEG contrasts, genes, KEGG orthologs (KO) and functional categories.",
+        "output/figures/enrichment_sankey.png",
+        "Four-layer Sankey integrating DEG contrasts, genes, KEGG orthologs (KO) and functional categories.",
         "Read left to right. A thick, low-crossing stream from one contrast converging into a single "
         "functional category marks a stage-specific module of co-regulated, functionally related genes. "
         "Ribbons that fan out from one gene into several categories flag pleiotropic regulators.",
@@ -5278,7 +5424,8 @@ def s_runlogs():
         "recursively scanning that directory at report time, so it reflects exactly what ran. Each log is "
         "classified by scanning its text for error / warning markers, giving a fast provenance check "
         "before the scientific results are trusted."
-    )    if not logs:
+    )
+    if not logs:
         body += ('<div class="missing">No log files were found under '
                  f'<code>{html.escape(str(LOG_DIR))}</code>.</div>')
         return body
@@ -5322,7 +5469,8 @@ def s_gallery():
     body = principle(
         "To guarantee completeness, the report scans the entire <code>output/</code> tree for image files "
         "and embeds any figure that was not already shown in a module section above. Nothing a module "
-        "produced is silently dropped from the report."    )
+        "produced is silently dropped from the report."
+    )
     if not extras:
         body += ('<p class="note">All generated figures were already embedded in their module '
                  'sections — no additional figures to show.</p>')
@@ -5354,7 +5502,7 @@ SECTIONS = [
     ("5",  "de",         "Differential Expression",           s_de),
     ("6",  "eggnog",     "Functional Enrichment (EggNOG)",    s_eggnog),
     ("7",  "ml",         "Machine-Learning Biomarker Mining", s_ml),
-    ("8",  "survival",   "Survival / Stage-Transition Analysis", s_survival),
+    ("8",  "survival",   "Stage-Wise Association Analysis (exploratory; not survival)", s_survival),
     ("9",  "cerna",      "ceRNA Regulatory Network",          s_cerna),
     ("10", "consensus",  "Consensus Molecular Subtyping",     s_consensus),
     ("11", "timeseries", "Time-Series Dynamics + ML",         s_timeseries),
@@ -5367,6 +5515,7 @@ SECTIONS = [
     ("18", "runlogs",    "Run Logs & Provenance",             s_runlogs),
     ("19", "gallery",    "Figure Gallery (auto-discovered)",  s_gallery),
 ]
+
 toc = "<ol>" + "".join(
     f'<li><a href="#{a}">{t}</a></li>' for _, a, t, _ in SECTIONS
 ) + "</ol>"
@@ -5410,7 +5559,8 @@ HTML = f"""<!DOCTYPE html>
   --principle:#fffbe6; --principle-bd:#ffe58f;
   --warn:#fff1f0; --warn-bd:#ffa39e;
 }}
-* {{ box-sizing:border-box; }}body {{
+* {{ box-sizing:border-box; }}
+body {{
   margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
   color:var(--fg); background:var(--bg); line-height:1.55;
 }}
@@ -5454,7 +5604,8 @@ figcaption {{ margin-top:.7rem; font-size:.9rem; color:var(--muted); }}
 .pdf-link {{ padding:1.4rem; text-align:center; background:#f5f7fa; border-radius:4px; font-size:.95rem; }}
 .pdf-link a {{ color:var(--accent); }}
 table.data, table.summary {{
-  border-collapse:collapse; width:100%; margin:1rem 0; font-size:.88rem;}}
+  border-collapse:collapse; width:100%; margin:1rem 0; font-size:.88rem;
+}}
 table.data th, table.data td, table.summary td {{
   border:1px solid var(--line); padding:.4rem .6rem; text-align:left;
 }}
@@ -5498,7 +5649,8 @@ pre.settings {{ background:#f5f7fa; color:var(--fg); border:1px solid var(--line
 
 <header class="banner">
   <h1>Comprehensive Fungal Transcriptome Analysis Report</h1>
-  <p>Pipeline v{html.escape(VERSION)} &nbsp;|&nbsp; Palette: <strong>{html.escape(PAL_NAME)}</strong> &nbsp;|&nbsp; Generated {html.escape(NOW)}</p>  <p>FDR threshold: <strong>{html.escape(PADJ)}</strong> &nbsp;|&nbsp;
+  <p>Pipeline v{html.escape(VERSION)} &nbsp;|&nbsp; Palette: <strong>{html.escape(PAL_NAME)}</strong> &nbsp;|&nbsp; Generated {html.escape(NOW)}</p>
+  <p>FDR threshold: <strong>{html.escape(PADJ)}</strong> &nbsp;|&nbsp;
      |log<sub>2</sub>FC| threshold: <strong>{html.escape(L2FC)}</strong> &nbsp;|&nbsp;
      Threads: <strong>{html.escape(str(THREADS))}</strong> &nbsp;|&nbsp;
      EggNOG scope: <strong>{html.escape(EGGNOG)}</strong></p>
@@ -5542,6 +5694,7 @@ pre.settings {{ background:#f5f7fa; color:var(--fg); border:1px solid var(--line
 </section>
 
 {sections_html}
+
 <section id="integrated">
   <h2><span class="num">20.</span> Integrated Interpretation</h2>
   <p>
@@ -5586,7 +5739,8 @@ pre.settings {{ background:#f5f7fa; color:var(--fg); border:1px solid var(--line
   ├── DE_results/                  DESeq2 differential expression tables
   ├── figures/                     PCA, volcano, DEG heatmaps, Sankey
   ├── eggnog_enrichment/           EggNOG annotations + bubble plots
-  ├── machine_learning/            Eight-classifier ensemble + RFE  ├── survival_analysis/           Kaplan–Meier + LASSO Cox
+  ├── machine_learning/            Eight-classifier ensemble + RFE
+  ├── survival_analysis/           Stage-wise association (KM-style + LASSO; exploratory)
   ├── cerna_network/               ceRNA edges, hubs, network plot
   ├── consensus_clustering/        Subtype calls and heatmaps
   ├── time_series/                 LRT, RF importance, trajectory
@@ -5630,7 +5784,8 @@ PY_EOF
 
     # ---- 4. Also write the classic plain-text summary for backward compatibility ----
     cat > comprehensive_analysis_report.txt << REPORT_EOF
-================================================================================COMPREHENSIVE FUNGAL TRANSCRIPTOME ANALYSIS REPORT  (v3.2)
+================================================================================
+COMPREHENSIVE FUNGAL TRANSCRIPTOME ANALYSIS REPORT  (v3.2)
 ================================================================================
 
 Analysis Date: $(date '+%Y-%m-%d %H:%M:%S')
@@ -5674,7 +5829,8 @@ main() {
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --step|-s)                run_steps="$2"; shift 2 ;;
+            --step|-s)
+                run_steps="$2"; shift 2 ;;
             --from)
                 from_step="$2"; shift 2 ;;
             --to)
@@ -5718,7 +5874,8 @@ main() {
     log_info "Starting pipeline..."
 
     # ---- Ensure directories exist ----
-    create_directories    init_step_tracking
+    create_directories
+    init_step_tracking
 
     # ---- Determine which steps to run ----
     local steps_to_run=()
@@ -5762,7 +5919,8 @@ main() {
     echo ""
 
     # ---- Execute steps ----
-    local total=${#steps_to_run[@]}    local current=0
+    local total=${#steps_to_run[@]}
+    local current=0
     local pipeline_start=$(date +%s)
 
     for num in "${steps_to_run[@]}"; do

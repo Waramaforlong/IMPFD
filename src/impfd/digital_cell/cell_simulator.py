@@ -2,10 +2,21 @@
 """
 Basidiomycota Virtual Cell — Gene Interaction Network & Knockout Simulator
 ==========================================================================
-1. Computes gene-gene interactions from literature co-occurrence
-2. Builds weighted interaction network
-3. Simulates gene knockout → predicts metabolic/pathway impact
+1. Computes gene-gene associations from literature CO-OCCURRENCE in abstracts
+   (genes mentioned in the same paper). These are text co-mention links, NOT
+   experimentally determined genetic or physical interactions.
+2. Builds a weighted co-occurrence network
+3. Simulates gene knockout → predicts metabolic/pathway impact with simple
+   rule-based heuristics (not flux balance analysis, not validated)
 4. Uses local Ollama LLM for natural language queries about the simulation
+
+HONESTY NOTES
+-------------
+* Severity scores are HEURISTIC: the weights are experience-set and are not
+  calibrated against any experimental knockout dataset. Output field:
+  heuristic_severity.
+* Prediction confidence labels are "heuristic" throughout — no calibrated
+  probabilities are produced.
 """
 import os, sys, json, sqlite3, time, math, hashlib
 from collections import defaultdict, Counter
@@ -20,7 +31,12 @@ os.makedirs(SIM_DIR, exist_ok=True)
 # 1. GENE INTERACTION NETWORK BUILDER
 # ═══════════════════════════════════════════════════════════════
 class GeneInteractionNetwork:
-    """Compute gene-gene interactions from literature co-occurrence"""
+    """Gene-gene association network from literature co-occurrence.
+
+    Two genes are linked when they are mentioned in the same abstracts. This
+    is a text co-mention (co-occurrence) signal and must not be interpreted as
+    experimental evidence of a genetic or physical interaction.
+    """
 
     def __init__(self, db_path=DB_PATH):
         self.db = sqlite3.connect(db_path)
@@ -42,7 +58,8 @@ class GeneInteractionNetwork:
             FROM nodes n JOIN edges e ON n.node_id = e.target_id
             WHERE n.node_type = 'Gene' AND e.rel_type = 'MENTIONS_GENE'
             GROUP BY n.node_id ORDER BY paper_count DESC
-            LIMIT ?        """, (max_genes,)).fetchall()
+            LIMIT ?
+        """, (max_genes,)).fetchall()
 
         gene_ids = [g['node_id'] for g in top_genes]
         gene_names = {g['node_id']: g['label'] for g in top_genes}
@@ -86,7 +103,8 @@ class GeneInteractionNetwork:
             if co_count >= min_co_papers:
                 # Jaccard = intersection / union
                 union = len(gene_paper_sets[g1] | gene_paper_sets[g2])
-                jaccard = co_count / max(union, 1)                interactions.append({
+                jaccard = co_count / max(union, 1)
+                interactions.append({
                     'gene_a': g1, 'gene_b': g2,
                     'co_papers': co_count,
                     'jaccard': round(jaccard, 4),
@@ -130,7 +148,13 @@ class GeneInteractionNetwork:
 # ═══════════════════════════════════════════════════════════════
 # 2. METABOLIC KNOCKOUT SIMULATOR
 # ═══════════════════════════════════════════════════════════════
-class KnockoutSimulator:    """Simulate gene knockout and predict metabolic/network impact"""
+class KnockoutSimulator:
+    """Simulate gene knockout and predict metabolic/network impact.
+
+    All predictions are heuristic: they combine co-occurrence neighbourhoods,
+    KG annotations and hand-set weights. No flux-balance or kinetic model is
+    solved, and no prediction is experimentally validated.
+    """
 
     def __init__(self, db_path=DB_PATH, interaction_net=None):
         self.db = sqlite3.connect(db_path)
@@ -175,6 +199,7 @@ class KnockoutSimulator:    """Simulate gene knockout and predict metabolic/netw
             WHERE n.node_type = 'GO_Term' AND e.rel_type = 'HAS_GO'
         """):
             self.gene_to_go[row['protein']].append(row['go_label'])
+
         # Pathway genes
         self.pathway_genes = defaultdict(list)
         for row in self.db.execute("""
@@ -218,10 +243,11 @@ class KnockoutSimulator:    """Simulate gene knockout and predict metabolic/netw
             "gene_id": target_gene_id,
             "timestamp": time.strftime('%F %T'),
             "direct_effects": {},
-            "propagated_effects": [],            "metabolic_impact": [],
+            "propagated_effects": [],
+            "metabolic_impact": [],
             "pathway_impact": [],
             "affected_genes": [],
-            "severity_score": 0,
+            "heuristic_severity": {},
         }
 
         # ── Direct effects (what this gene does) ──
@@ -262,6 +288,7 @@ class KnockoutSimulator:    """Simulate gene knockout and predict metabolic/netw
                             })
                 current_layer = next_layer
                 if not current_layer: break
+
             # Deduplicate and sort
             seen = set()
             unique = []
@@ -294,23 +321,40 @@ class KnockoutSimulator:    """Simulate gene knockout and predict metabolic/netw
                     "literature_evidence": papers,
                 })
 
-        # ── Severity score ──
-        # Based on: number of EC lost + number of affected genes + pathway impact
+        # ── Heuristic severity score ──
+        # Based on: number of EC lost + number of affected genes + pathway impact.
+        # The weights below are experience-set heuristics (EC=3, propagated
+        # gene=1, pathway=5, affected gene=2, paper count x0.1); they are not
+        # calibrated against experimental knockout data.
         severity = len(ec_list) * 3
         severity += len(result['propagated_effects']) * 1
         severity += len(result['pathway_impact']) * 5
         severity += len(result['affected_genes']) * 2
         severity += self.gene_paper_count.get(target_gene_id, 0) * 0.1
-        result["severity_score"] = round(severity, 1)
 
-        # Severity interpretation
+        # Heuristic interpretation bands (model score only)
         if severity > 100:
-            result["severity"] = "CRITICAL — widespread metabolic disruption expected"
-        elif severity > 50:            result["severity"] = "HIGH — multiple pathways affected"
+            label = "HEURISTIC_HIGH"
+            desc = "high heuristic score: many EC/annotations and co-occurrence neighbours"
+        elif severity > 50:
+            label = "HEURISTIC_MODERATE_HIGH"
+            desc = "moderately high heuristic score: several pathways affected in the model"
         elif severity > 20:
-            result["severity"] = "MODERATE — localized metabolic changes"
+            label = "HEURISTIC_MODERATE"
+            desc = "moderate heuristic score: localized changes in the model"
         else:
-            result["severity"] = "LOW — limited impact, possible redundancy"
+            label = "HEURISTIC_LOW"
+            desc = "low heuristic score: limited model impact"
+
+        result["heuristic_severity"] = {
+            "score": round(severity, 1),
+            "label": label,
+            "description": desc,
+            "heuristic": True,
+            "weights_note": ("Weights (EC=3, propagated gene=1, pathway=5, "
+                             "affected gene=2, paper count x0.1) are experience-set "
+                             "and not calibrated against experiments."),
+        }
 
         return result
 
@@ -319,28 +363,31 @@ class KnockoutSimulator:    """Simulate gene knockout and predict metabolic/netw
         predictions = []
         ko = knockout_result
 
+        # All confidence values are "heuristic": no calibrated probabilities
+        # exist for these rule-based guesses.
+
         # 1. Substrate accumulation (reactions can't proceed)
         for rxn in ko.get("direct_effects", {}).get("reactions_lost", [])[:5]:
             predictions.append({
                 "type": "SUBSTRATE_ACCUMULATION",
-                "detail": f"Substrates of '{rxn[:80]}' may accumulate",
-                "confidence": "HIGH" if "essential" in rxn.lower() else "MEDIUM",
+                "detail": f"Heuristic: substrates of '{rxn[:80]}' may accumulate",
+                "confidence": "heuristic",
             })
 
         # 2. Product depletion
         for ec in ko.get("direct_effects", {}).get("ec_numbers_lost", [])[:5]:
             predictions.append({
                 "type": "PRODUCT_DEPLETION",
-                "detail": f"Products of EC:{ec} will decrease",
-                "confidence": "HIGH",
+                "detail": f"Heuristic: products of EC:{ec} may decrease",
+                "confidence": "heuristic",
             })
 
         # 3. Pathway bottlenecks
         for pw in ko.get("pathway_impact", []):
             predictions.append({
                 "type": "PATHWAY_BLOCK",
-                "detail": f"Pathway {pw['pathway_id'][:60]} blocked ({pw['other_genes_in_pathway']} other genes may be affected)",
-                "confidence": "HIGH" if pw['role'] == 'direct participant' else "MEDIUM",
+                "detail": f"Heuristic: pathway {pw['pathway_id'][:60]} may be blocked ({pw['other_genes_in_pathway']} other genes)",
+                "confidence": "heuristic",
             })
 
         # 4. Compensatory upregulation (speculative)
@@ -349,8 +396,9 @@ class KnockoutSimulator:    """Simulate gene knockout and predict metabolic/netw
             if gos:
                 predictions.append({
                     "type": "COMPENSATORY_RESPONSE",
-                    "detail": f"Gene {aff['gene_id'][:40]} may upregulate to compensate (GO: {gos[0]})",
-                    "confidence": "LOW",                })
+                    "detail": f"Heuristic: gene {aff['gene_id'][:40]} may upregulate to compensate (GO: {gos[0]})",
+                    "confidence": "heuristic",
+                })
 
         return predictions
 
@@ -359,7 +407,11 @@ class KnockoutSimulator:    """Simulate gene knockout and predict metabolic/netw
 # 3. INTERACTIVE SIMULATOR
 # ═══════════════════════════════════════════════════════════════
 class CellSimulator:
-    """Interactive virtual cell with knockout simulation"""
+    """Interactive virtual cell with heuristic knockout simulation.
+
+    The underlying network is built from literature co-occurrence (text
+    co-mention), not from experimental interaction data.
+    """
 
     def __init__(self):
         print("Loading Basidiomycota Virtual Cell...")
@@ -394,8 +446,10 @@ class CellSimulator:
             if result.get('suggestions'):
                 print(f"  Suggestions: {result['suggestions'][:5]}")
             return result
+
+        hs = result.get('heuristic_severity', {})
         print(f"  Gene: {result['knocked_out']}")
-        print(f"  Severity: {result.get('severity', 'N/A')} (score: {result['severity_score']})")
+        print(f"  Heuristic severity: {hs.get('label', 'N/A')} (score: {hs.get('score', 'N/A')})")
 
         # Direct effects
         de = result.get('direct_effects', {})
@@ -424,7 +478,7 @@ class CellSimulator:
         predictions = self.sim.predict_metabolic_flux(result)
         print(f"\n  🔮 PREDICTED METABOLIC CHANGES:")
         for pred in predictions[:10]:
-            conf_icon = {'HIGH': '🟢', 'MEDIUM': '🟡', 'LOW': '🔴'}.get(pred['confidence'], '⚪')
+            conf_icon = {'heuristic': '🟡'}.get(pred['confidence'], '⚪')
             print(f"    {conf_icon} [{pred['type']}] {pred['detail'][:120]}")
 
         return result
@@ -438,7 +492,8 @@ class CellSimulator:
         print(f"\nFound {len(matches)} matching genes:")
         for i, (gid, name) in enumerate(matches[:10]):
             ecs = self.sim.protein_to_ec.get(gid, [])
-            papers = self.sim.gene_paper_count.get(gid, 0)            print(f"  [{i}] {name} (EC:{len(ecs)}, papers:{papers})")
+            papers = self.sim.gene_paper_count.get(gid, 0)
+            print(f"  [{i}] {name} (EC:{len(ecs)}, papers:{papers})")
 
         if matches:
             return self.knockout(matches[0][1])
@@ -483,6 +538,7 @@ def main():
             break
         except Exception as e:
             print(f"Error: {e}")
+
     print("\nGoodbye!")
 
 if __name__ == '__main__':

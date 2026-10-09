@@ -13,9 +13,11 @@ import sys
 
 import click
 
+from impfd import __version__
+
 
 @click.group()
-@click.version_option(version="1.0.0", prog_name="impfd")
+@click.version_option(version=__version__, prog_name="impfd")
 def main():
     """IMPFD: Integrated Multi-omics Platform for Fungal Development.
 
