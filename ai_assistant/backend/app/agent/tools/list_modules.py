@@ -81,7 +81,7 @@ def list_modules() -> str:
     for key, m in modules.items():
         lines.append(f"## `{key}` — {m['name']}")
         lines.append(f"- **功能**: {m['desc']}")
-        lines.append(f"- **模式**: {m['modes']}")
+        lines.append(f"- **模式**: {m.get('modes', '默认模式')}")
         lines.append(f"- **所需输入**: `{m['inputs']}`")
         lines.append("")
 

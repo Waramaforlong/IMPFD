@@ -243,6 +243,17 @@ class OmicsAgent:
                         except json.JSONDecodeError:
                             args = {}
 
+                    # Small local models often flatten nested tool arguments
+                    # (e.g. put gene_matrix/output/threads at the top level
+                    # instead of inside "parameters"). Re-nest before validation.
+                    if name == "run_pipeline" and isinstance(args, dict) and "parameters" not in args:
+                        flat_params = {k: v for k, v in args.items() if k != "modules"}
+                        if flat_params:
+                            args = {
+                                "modules": args.get("modules", []),
+                                "parameters": flat_params,
+                            }
+
                     tool = TOOL_BY_NAME.get(name)
                     if tool:
                         try:
@@ -322,6 +333,10 @@ class OmicsAgent:
                             args = json.loads(args)
                         except json.JSONDecodeError:
                             args = {}
+                    if name == "run_pipeline" and isinstance(args, dict) and "parameters" not in args:
+                        flat_params = {k: v for k, v in args.items() if k != "modules"}
+                        if flat_params:
+                            args = {"modules": args.get("modules", []), "parameters": flat_params}
                     if name:
                         tool_calls_to_execute.append((name, args))
             else:

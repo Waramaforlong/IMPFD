@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, useNavigate } from 'react-router-dom'
 import {
   Box, Typography, List, ListItemButton, ListItemIcon, ListItemText,
   Paper, Alert, CircularProgress, Button, TextField,
@@ -14,6 +14,9 @@ import FolderOpenIcon from '@mui/icons-material/FolderOpen'
 import SearchIcon from '@mui/icons-material/Search'
 import DownloadIcon from '@mui/icons-material/Download'
 import BiotechIcon from '@mui/icons-material/Biotech'
+import RefreshIcon from '@mui/icons-material/Refresh'
+import ChevronRightIcon from '@mui/icons-material/ChevronRight'
+import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import api from '../api/client'
 import { EMERALD, INDIGO, SLATE } from '../theme'
 
@@ -24,6 +27,13 @@ interface JobSummary {
   output_dir: string | null
   total_files: number
   by_category: Record<string, number>
+}
+
+interface JobRow {
+  id: string
+  status: string
+  module: string | null
+  created_at: string | null
 }
 
 interface FileTree {
@@ -49,22 +59,54 @@ const FILE_COLORS: Record<string, string> = {
   log: SLATE[500], txt: SLATE[500],
 }
 
+const STATUS_CONFIG: Record<string, { label: string; color: 'default' | 'primary' | 'success' | 'error' | 'warning' }> = {
+  pending: { label: '等待中', color: 'default' },
+  running: { label: '运行中', color: 'primary' },
+  completed: { label: '已完成', color: 'success' },
+  failed: { label: '失败', color: 'error' },
+  cancelled: { label: '已取消', color: 'warning' },
+}
+
 export default function ResultsPage() {
   const { jobId: paramJobId } = useParams()
+  const navigate = useNavigate()
   const [jobId, setJobId] = useState(paramJobId || '')
   const [summary, setSummary] = useState<JobSummary | null>(null)
   const [files, setFiles] = useState<FileTree>({})
   const [selectedFile, setSelectedFile] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [recentJobs, setRecentJobs] = useState<JobRow[]>([])
+  const [recentLoading, setRecentLoading] = useState(false)
+
+  useEffect(() => {
+    if (paramJobId && paramJobId !== jobId) setJobId(paramJobId)
+  }, [paramJobId])
 
   useEffect(() => {
     if (jobId) loadResults()
   }, [jobId])
 
+  useEffect(() => {
+    if (!summary) loadRecentJobs()
+  }, [summary])
+
+  const loadRecentJobs = async () => {
+    setRecentLoading(true)
+    try {
+      const resp = await api.get('/jobs', { params: { limit: 20 } })
+      setRecentJobs(resp.data)
+    } catch (err) {
+      console.error('Failed to fetch recent jobs', err)
+    } finally {
+      setRecentLoading(false)
+    }
+  }
+
   const loadResults = async () => {
     setLoading(true)
     setError(null)
+    setSelectedFile(null)
     try {
       const [summaryResp, filesResp] = await Promise.all([
         api.get(`/results/${jobId}/summary`),
@@ -77,6 +119,15 @@ export default function ResultsPage() {
     } finally {
       setLoading(false)
     }
+  }
+
+  const backToJobList = () => {
+    setSummary(null)
+    setFiles({})
+    setSelectedFile(null)
+    setJobId('')
+    setError(null)
+    if (paramJobId) navigate('/results')
   }
 
   const getFileUrl = (path: string) => `/api/v1/results/${jobId}/files/${path}`
@@ -92,44 +143,50 @@ export default function ResultsPage() {
   if (error) {
     return (
       <Box sx={{ maxWidth: 600, mx: 'auto', mt: 8 }}>
-        <Alert severity="error" sx={{ borderRadius: 3 }}>{error}</Alert>
+        <Alert severity="error" sx={{ borderRadius: 3, mb: 2 }}>{error}</Alert>
+        <Button variant="outlined" startIcon={<ArrowBackIcon />} onClick={backToJobList}>
+          返回任务列表
+        </Button>
       </Box>
     )
   }
 
-  // ── Job ID input screen ──
+  // ── Job selection screen ──
   if (!jobId || !summary) {
     return (
-      <Box sx={{ maxWidth: 560, mx: 'auto' }}>
+      <Box sx={{ maxWidth: 720, mx: 'auto' }}>
         <Zoom in timeout={500}>
-          <Box sx={{ textAlign: 'center', mb: 4, mt: 4 }}>
-            <Box
-              sx={{
-                width: 72, height: 72, borderRadius: 4, mx: 'auto', mb: 3,
-                background: `linear-gradient(135deg, ${INDIGO[400]}, ${INDIGO[600]})`,
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                boxShadow: `0 8px 32px ${alpha(INDIGO[500], 0.3)}`,
-              }}
-            >
-              <FolderOpenIcon sx={{ fontSize: 36, color: '#fff' }} />
+          <Box>
+            <Box sx={{ textAlign: 'center', mb: 4, mt: 2 }}>
+              <Box
+                sx={{
+                  width: 72, height: 72, borderRadius: 4, mx: 'auto', mb: 3,
+                  background: `linear-gradient(135deg, ${INDIGO[400]}, ${INDIGO[600]})`,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  boxShadow: `0 8px 32px ${alpha(INDIGO[500], 0.3)}`,
+                }}
+              >
+                <FolderOpenIcon sx={{ fontSize: 36, color: '#fff' }} />
+              </Box>
+              <Typography
+                variant="h5"
+                sx={{
+                  fontWeight: 800,
+                  background: `linear-gradient(135deg, ${SLATE[800]}, ${SLATE[600]})`,
+                  backgroundClip: 'text',
+                  WebkitBackgroundClip: 'text',
+                  WebkitTextFillColor: 'transparent',
+                }}
+              >
+                结果浏览
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                选择最近的任务，或输入任务 ID 查看分析结果
+              </Typography>
             </Box>
-            <Typography
-              variant="h5"
-              sx={{
-                fontWeight: 800,
-                background: `linear-gradient(135deg, ${SLATE[800]}, ${SLATE[600]})`,
-                backgroundClip: 'text',
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
-              }}
-            >
-              结果浏览
-            </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-              输入任务 ID 查看分析结果文件
-            </Typography>
           </Box>
         </Zoom>
+
         <Paper
           sx={{
             p: 2,
@@ -155,13 +212,77 @@ export default function ResultsPage() {
             disabled={!jobId}
             sx={{
               px: 3,
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
+              color: '#fff',
               background: `linear-gradient(135deg, ${INDIGO[500]}, ${INDIGO[700]})`,
               '&:hover': { background: `linear-gradient(135deg, ${INDIGO[600]}, ${INDIGO[800]})` },
+              '&.Mui-disabled': {
+                background: alpha(SLATE[200], 0.9),
+                color: SLATE[400],
+              },
             }}
           >
             查看
           </Button>
         </Paper>
+
+        <Box sx={{ mt: 4 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700, color: SLATE[700] }}>
+              最近的任务
+            </Typography>
+            <Button
+              size="small"
+              startIcon={<RefreshIcon />}
+              onClick={loadRecentJobs}
+              disabled={recentLoading}
+              sx={{ color: EMERALD[600] }}
+            >
+              刷新
+            </Button>
+          </Box>
+          {recentLoading ? (
+            <Box sx={{ textAlign: 'center', py: 4 }}>
+              <CircularProgress size={28} sx={{ color: EMERALD[500] }} />
+            </Box>
+          ) : recentJobs.length === 0 ? (
+            <Alert severity="info" sx={{ borderRadius: 3 }}>
+              还没有分析任务。去 AI 对话页面告诉助手你想做什么分析吧。
+            </Alert>
+          ) : (
+            <Paper variant="outlined" sx={{ borderRadius: 3, borderColor: alpha(SLATE[200], 0.6), overflow: 'hidden' }}>
+              <List dense disablePadding>
+                {recentJobs.map((job, i) => {
+                  const cfg = STATUS_CONFIG[job.status] || STATUS_CONFIG.pending
+                  return (
+                    <Box key={job.id}>
+                      {i > 0 && <Divider />}
+                      <ListItemButton onClick={() => setJobId(job.id)} sx={{ py: 1.5 }}>
+                        <ListItemIcon sx={{ minWidth: 44 }}>
+                          <BiotechIcon sx={{ color: job.status === 'completed' ? EMERALD[500] : SLATE[400] }} />
+                        </ListItemIcon>
+                        <ListItemText
+                          primary={
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                              <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                                {job.module || '多模块分析'}
+                              </Typography>
+                              <Chip label={cfg.label} color={cfg.color} size="small" sx={{ height: 20, fontSize: 11 }} />
+                            </Box>
+                          }
+                          secondary={`${job.created_at ? new Date(job.created_at).toLocaleString('zh-CN') : ''} · ${job.id.slice(0, 8)}...`}
+                          secondaryTypographyProps={{ fontSize: 12 }}
+                        />
+                        <ChevronRightIcon sx={{ color: 'text.disabled' }} />
+                      </ListItemButton>
+                    </Box>
+                  )
+                })}
+              </List>
+            </Paper>
+          )}
+        </Box>
       </Box>
     )
   }
@@ -173,8 +294,9 @@ export default function ResultsPage() {
   return (
     <Box>
       {/* Summary header */}
-      <Box sx={{ mb: 3, display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}>
-        <Box>          <Typography variant="h5" sx={{ fontWeight: 800 }}>结果浏览</Typography>
+      <Box sx={{ mb: 3, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 3, flexWrap: 'wrap' }}>
+        <Box>
+          <Typography variant="h5" sx={{ fontWeight: 800 }}>结果浏览</Typography>
           <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
             <Chip
               label={`任务 ${jobId.slice(0, 8)}...`}
@@ -196,6 +318,15 @@ export default function ResultsPage() {
             />
           </Box>
         </Box>
+        <Button
+          variant="outlined"
+          size="small"
+          startIcon={<ArrowBackIcon />}
+          onClick={backToJobList}
+          sx={{ borderRadius: 2 }}
+        >
+          切换任务
+        </Button>
       </Box>
 
       <Box sx={{ display: 'flex', gap: 2.5, height: 'calc(100vh - 220px)' }}>
@@ -286,7 +417,7 @@ export default function ResultsPage() {
                   variant="outlined"
                   size="small"
                   startIcon={<DownloadIcon />}
-                  href={getFileUrl(selectedFile)}
+                  href={`${getFileUrl(selectedFile)}?download=true`}
                   download
                   sx={{ borderRadius: 2 }}
                 >
@@ -295,7 +426,20 @@ export default function ResultsPage() {
               </Box>
 
               {/* Content */}
-              {selectedFileInfo.file_type?.match(/^(png|jpg|svg|pdf)$/) ? (
+              {selectedFileInfo.file_type === 'pdf' ? (
+                <Box
+                  component="iframe"
+                  src={`${getFileUrl(selectedFile)}#zoom=page-width&view=FitH`}
+                  title={selectedFile.split('/').pop()}
+                  sx={{
+                    width: '100%',
+                    height: 'calc(100vh - 340px)',
+                    border: `1px solid ${alpha(SLATE[200], 0.5)}`,
+                    borderRadius: 2,
+                    bgcolor: '#fff',
+                  }}
+                />
+              ) : selectedFileInfo.file_type?.match(/^(png|jpg|svg)$/) ? (
                 <Box
                   component="img"
                   src={getFileUrl(selectedFile)}
@@ -316,7 +460,7 @@ export default function ResultsPage() {
                   <Button
                     variant="contained"
                     size="small"
-                    href={getFileUrl(selectedFile)}
+                    href={`${getFileUrl(selectedFile)}?download=true`}
                     download
                     sx={{ mt: 1 }}
                   >

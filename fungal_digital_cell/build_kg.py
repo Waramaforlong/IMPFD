@@ -208,22 +208,36 @@ class KnowledgeGraph:
             properties JSON,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""")
-        # Relationships table
-        c.execute("""CREATE TABLE IF NOT EXISTS relationships (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id TEXT NOT NULL,
-            target_id TEXT NOT NULL,
-            rel_type TEXT NOT NULL,
-            properties JSON,
-            FOREIGN KEY(source_id) REFERENCES nodes(node_id),
-            FOREIGN KEY(target_id) REFERENCES nodes(node_id)
-        )""")
+        # Relationships table. The literature-mining scripts (literature_mine.py,
+        # aigc_expand.py, massive_mine.py) historically created an equivalent
+        # `edges` table; expose it under the canonical name as a read-only view.
+        rel_row = c.execute(
+            "SELECT type FROM sqlite_master WHERE name='relationships'").fetchone()
+        has_edges = c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='edges'").fetchone()
+        self._rels_is_view = bool(rel_row and rel_row[0] == "view")
+        if rel_row is None:
+            if has_edges:
+                c.execute("""CREATE VIEW relationships AS
+                    SELECT id, source_id, target_id, rel_type, properties FROM edges""")
+                self._rels_is_view = True
+            else:
+                c.execute("""CREATE TABLE relationships (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    rel_type TEXT NOT NULL,
+                    properties JSON,
+                    FOREIGN KEY(source_id) REFERENCES nodes(node_id),
+                    FOREIGN KEY(target_id) REFERENCES nodes(node_id)
+                )""")
         # Indexes
         c.execute("CREATE INDEX IF NOT EXISTS idx_nodes_type ON nodes(node_type)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_nodes_species ON nodes(species)")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_edges_src ON relationships(source_id)")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_edges_tgt ON relationships(target_id)")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_edges_type ON relationships(rel_type)")
+        if not self._rels_is_view:
+            c.execute("CREATE INDEX IF NOT EXISTS idx_edges_src ON relationships(source_id)")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_edges_tgt ON relationships(target_id)")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_edges_type ON relationships(rel_type)")
         self.conn.commit()
 
     def add_node(self, node_id, node_type, label, properties=None, species="Fungi"):
@@ -235,8 +249,9 @@ class KnowledgeGraph:
     def add_relationship(self, source_id, target_id, rel_type, properties=None):
         """Add a relationship between two nodes"""
         props_json = json.dumps(properties or {}, ensure_ascii=False)
-        self.conn.execute("""INSERT INTO relationships (source_id, target_id, rel_type, properties)
-            VALUES (?, ?, ?, ?)""", (source_id, target_id, rel_type, props_json))
+        table = "edges" if getattr(self, "_rels_is_view", False) else "relationships"
+        self.conn.execute("""INSERT INTO %s (source_id, target_id, rel_type, properties)
+            VALUES (?, ?, ?, ?)""" % table, (source_id, target_id, rel_type, props_json))
 
     def get_node_count(self):
         return self.conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]

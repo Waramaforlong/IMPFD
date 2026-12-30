@@ -27,6 +27,11 @@
 # ============================================================================
 
 # --- 0. Parse arguments & setup ---------------------------------------------
+# 包掩蔽与绘图提示在批量运行中没有诊断价值，关闭其终端回显避免刷屏；
+# 分析本身的错误仍以异常形式中止脚本并保留在日志中。须在加载包之前设置，
+# 否则 library() 阶段的延迟警告会在第一条语句结束时先行打印。
+options(warn = -1)
+
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 1) stop("Usage: Rscript metabolomics_pipeline.R <input.csv> [output_dir] [sangkey.txt]")
 input_csv   <- args[1]
@@ -107,8 +112,18 @@ pal_gradient_high <- "#B2182B"
 cat(">> Reading data...\n")
 raw <- read.csv(input_csv, check.names = FALSE, stringsAsFactors = FALSE,
                 fileEncoding = "UTF-8-BOM")
-meta_ids   <- raw[[1]]
-data_mat   <- as.matrix(raw[, -1])
+meta_ids <- raw[[1]]
+data_df  <- raw[, -1, drop = FALSE]
+# Annotation rows (e.g. a Label row carrying group names) are not measurements;
+# keep only rows whose sample values all parse as numbers
+num_cols <- lapply(data_df, function(col) suppressWarnings(as.numeric(as.character(col))))
+row_ok <- Reduce(`&`, lapply(num_cols, function(v) !is.na(v)))
+if (!all(row_ok)) {
+  cat("   剔除", sum(!row_ok), "个含非数值内容的标注行\n")
+  meta_ids <- meta_ids[row_ok]
+  num_cols <- lapply(num_cols, function(v) v[row_ok])
+}
+data_mat <- as.matrix(as.data.frame(num_cols, check.names = FALSE))
 rownames(data_mat) <- meta_ids
 sample_names <- colnames(data_mat)
 
@@ -123,16 +138,31 @@ group_factor <- factor(groups, levels = group_levels)
 group_colors <- setNames(pal_nature[seq_len(n_groups)], group_levels)
 
 # --- 4. Data preprocessing ---------------------------------------------------
-cat(">> Preprocessing: sum-normalisation -> log2 -> auto-scaling\n")
-col_sums <- colSums(data_mat, na.rm = TRUE)
-norm_mat <- sweep(data_mat, 2, col_sums, "/") * median(col_sums)
-min_nonzero <- min(norm_mat[norm_mat > 0], na.rm = TRUE)
-norm_mat[norm_mat == 0] <- min_nonzero / 2
-log_mat <- log2(norm_mat)
+# Two input conventions are supported:
+#   * raw intensities (all values >= 0): sum-normalisation -> log2 -> auto-scaling
+#   * already transformed matrices (log / z-score scale, may contain negative
+#     values): used as-is for fold-change, auto-scaled only for PCA/modelling
+already_transformed <- any(data_mat < 0, na.rm = TRUE)
+if (already_transformed) {
+  cat(">> Input contains negative values: treating it as an already",
+      "normalised/transformed matrix (skipping sum-normalisation and log2)\n")
+  log_mat <- data_mat
+} else {
+  cat(">> Preprocessing: sum-normalisation -> log2 -> auto-scaling\n")
+  col_sums <- colSums(data_mat, na.rm = TRUE)
+  col_sums[!is.finite(col_sums) | col_sums == 0] <- 1
+  norm_mat <- sweep(data_mat, 2, col_sums, "/") * median(col_sums)
+  pos_vals <- norm_mat[is.finite(norm_mat) & norm_mat > 0]
+  min_nonzero <- if (length(pos_vals) > 0) min(pos_vals) else 0.5
+  norm_mat[!is.finite(norm_mat) | norm_mat <= 0] <- min_nonzero / 2
+  log_mat <- log2(norm_mat)
+}
 row_means <- rowMeans(log_mat, na.rm = TRUE)
+row_means[!is.finite(row_means)] <- 0
 row_sds   <- apply(log_mat, 1, sd, na.rm = TRUE)
-row_sds[row_sds == 0] <- 1
+row_sds[!is.finite(row_sds) | row_sds == 0] <- 1
 scaled_mat <- (log_mat - row_means) / row_sds
+scaled_mat[!is.finite(scaled_mat)] <- 0
 X <- t(scaled_mat)
 
 # ============================================================================
@@ -295,7 +325,7 @@ for (i in seq_len(n_groups - 1)) {
     tryCatch(t.test(scaled_mat[j, idx1], scaled_mat[j, idx2])$p.value, error = function(e) 1)
   })
   padj <- p.adjust(pvals, method = "BH")
-  fc <- rowMeans(log_mat[, idx2]) - rowMeans(log_mat[, idx1])
+  fc <- rowMeans(log_mat[, idx2], na.rm = TRUE) - rowMeans(log_mat[, idx1], na.rm = TRUE)
 
   de_df <- data.frame(
     Metabolite = meta_ids, log2FC = fc, pvalue = pvals, padj = padj,
@@ -367,9 +397,9 @@ ht <- Heatmap(heat_data, name = "Z-score", col = heat_col,
   clustering_distance_columns = "euclidean", clustering_method_columns = "ward.D2",
   column_title = heat_title,
   column_title_gp = gpar(fontsize = 13, fontface = "bold"))
-draw(ht); dev.off()
+draw(ht); invisible(dev.off())
 png(file.path(fig_dir, "08_Heatmap_top_metabolites.png"), width = 12, height = 13, units = "in", res = 600)
-draw(ht); dev.off()
+draw(ht); invisible(dev.off())
 
 # ============================================================================
 # D.  Random Forest  [FIXED: no label truncation]

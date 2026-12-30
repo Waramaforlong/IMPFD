@@ -9,6 +9,9 @@ celery_app = Celery(
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
     broker_connection_retry_on_startup=True,
+    # autodiscover_tasks(["app.tasks"]) would look for app.tasks.tasks, which
+    # does not exist — the task module must be included explicitly.
+    include=["app.tasks.run_pipeline"],
 )
 
 celery_app.conf.update(
@@ -21,6 +24,3 @@ celery_app.conf.update(
     task_acks_late=True,
     worker_prefetch_multiplier=1,  # One task at a time (long-running)
 )
-
-# Auto-discover tasks
-celery_app.autodiscover_tasks(["app.tasks"])

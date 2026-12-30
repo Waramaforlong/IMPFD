@@ -154,7 +154,7 @@ def reciprocal_best_blast(proteome_dir, output_dir, cpus, logger):
 
     # Parse BLAST results for RBB pairs
     logger.info("Parsing BLAST results for reciprocal best hits...")
-    best_hits = defaultdict(dict)  # query_sp -> {query_id: best_target_id}
+    best_hits = defaultdict(dict)  # (query_sp, target_sp) -> {query_id: (target_id, bitscore)}
     with open(blast_out) as fh:
         for line in fh:
             parts = line.strip().split("\t")
@@ -164,20 +164,19 @@ def reciprocal_best_blast(proteome_dir, output_dir, cpus, logger):
             bitscore = float(parts[5])
             if qid == sid:
                 continue
-            # Track best hit per query (excluding self-species for RBB)
+            # Track best hit per query against each target species
             q_sp = all_proteins.get(qid, (None,))[0]
             s_sp = all_proteins.get(sid, (None,))[0]
             if q_sp == s_sp:
                 continue
-            key = (q_sp, qid)
+            key = (q_sp, s_sp, qid)
             if key not in best_hits or bitscore > best_hits[key][1]:
                 best_hits[key] = (sid, bitscore)
 
-    # Find reciprocal pairs (RBB)
+    # Find reciprocal pairs (RBB) per species pair
     rbb_pairs = set()
-    for (q_sp, qid), (sid, _) in best_hits.items():
-        s_sp = all_proteins.get(sid, (None,))[0]
-        rev_key = (s_sp, sid)
+    for (q_sp, t_sp, qid), (sid, _) in best_hits.items():
+        rev_key = (t_sp, q_sp, sid)
         if rev_key in best_hits and best_hits[rev_key][0] == qid:
             pair = tuple(sorted([qid, sid]))
             rbb_pairs.add(pair)

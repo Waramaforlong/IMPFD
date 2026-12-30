@@ -18,11 +18,11 @@ def check_job_status(job_id: str) -> str:
     Returns:
         Current status, progress info, and recent log lines if running.
     """
-    import asyncio
     from pathlib import Path
 
     from sqlalchemy import select
 
+    from app.agent.tools._run_sync import run_async
     from app.config import settings
     from app.database import async_session_factory
     from app.models import Job, Result
@@ -105,4 +105,4 @@ def check_job_status(job_id: str) -> str:
 
             return "\n".join(lines)
 
-    return asyncio.run(_check())
+    return run_async(_check)

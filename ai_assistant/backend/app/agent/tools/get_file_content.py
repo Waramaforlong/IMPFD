@@ -26,11 +26,11 @@ def get_file_content(
     Returns:
         The file content. For CSV files, formatted as a markdown table.
     """
-    import asyncio
     from pathlib import Path
 
     from sqlalchemy import select
 
+    from app.agent.tools._run_sync import run_async
     from app.database import async_session_factory
     from app.models import Job
 
@@ -127,4 +127,4 @@ def get_file_content(
 
             return "\n".join(lines)
 
-    return asyncio.run(_read())
+    return run_async(_read)

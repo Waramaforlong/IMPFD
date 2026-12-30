@@ -65,6 +65,25 @@ def run_pipeline(
     except ValueError as e:
         return f"❌ 无法创建任务: {e}"
 
+    # Persist the job row so the dashboard / status / results APIs can see it.
+    from app.agent.tools._run_sync import run_async
+
+    async def _persist_job():
+        from app.database import async_session_factory
+        from app.models.job import Job, JobStatus
+
+        async with async_session_factory() as session:
+            session.add(Job(
+                id=job_id,
+                status=JobStatus.pending,
+                module=",".join(modules) if modules else None,
+                parameters=parameters,
+                output_dir=job.output_dir,
+            ))
+            await session.commit()
+
+    run_async(_persist_job)
+
     # Dispatch to Celery for async execution (use job_id as Celery task_id)
     from app.tasks.run_pipeline import execute_pipeline_task
 

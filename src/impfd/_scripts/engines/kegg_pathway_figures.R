@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 ###############################################################################
 #  KEGG Full-Step Pathway Figures — ggplot2 + ComplexHeatmap
-#  Environment: fungal_rnaseq (R 4.3.3)
+#  Environment: conda analysis environment (R 4.3.3)
 ###############################################################################
 suppressPackageStartupMessages({
   library(ggplot2); library(dplyr); library(tidyr); library(tibble)

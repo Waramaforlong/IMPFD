@@ -125,11 +125,23 @@ log_msg("━━━ STEP 1: Load & harmonize tri-omics matrices ━━━")
 load_and_prep <- function(path, label) {
   if (path == "" || !file.exists(path)) { log_msg(sprintf("WARNING: %s matrix not found", label)); return(NULL) }
   mat <- as.matrix(read.csv(path, row.names = 1, check.names = FALSE))
-  mat[mat == 0] <- NA
-  # log transform
-  mat <- log2(mat + 1)
-  # impute missing
-  mat <- t(apply(mat, 1, function(x) { x[is.na(x)] <- min(x, na.rm = TRUE) - 0.5; x }))
+  storage.mode(mat) <- "double"
+  # log2-transform only abundance-scale data: matrices already on a log scale
+  # (negative values present) would be corrupted by a second log transform
+  vals <- mat[is.finite(mat)]
+  if (length(vals) && min(vals) >= 0) {
+    mat[mat == 0] <- NA
+    mat <- log2(mat + 1)
+  } else {
+    log_msg(sprintf("  %s: values already on log scale, log2 transform skipped", label))
+  }
+  # impute missing with row minimum - 0.5; rows without any finite value become
+  # constant and are removed by the zero-variance filter below
+  mat <- t(apply(mat, 1, function(x) {
+    if (!any(is.finite(x))) return(rep(0, length(x)))
+    x[is.na(x)] <- min(x[is.finite(x)]) - 0.5
+    x
+  }))
   # scale rows
   mat <- t(scale(t(mat)))
   log_msg(sprintf("  %s: %d features × %d samples", label, nrow(mat), ncol(mat)))
@@ -179,6 +191,14 @@ blocks <- lapply(blocks, function(b) {
 # Align all matrices to common samples
 for (nm in names(blocks)) blocks[[nm]] <- blocks[[nm]][, common_samples, drop = FALSE]
 
+# A feature can vary on the full sample set yet be constant on the shared
+# subset; prcomp(scale. = TRUE) aborts on such columns, so filter again here.
+blocks <- lapply(blocks, function(b) {
+  keep <- apply(b, 1, function(r) { v <- stats::var(r); !is.na(v) && v > 0 })
+  if (any(!keep)) log_msg(sprintf("  剔除 %d 个在共享样本上恒定的 feature", sum(!keep)))
+  b[keep, , drop = FALSE]
+})
+
 # Determine time points
 if (TIME_POINTS != "") {
   tp_vec <- strsplit(TIME_POINTS, ",")[[1]]
@@ -203,6 +223,21 @@ combined_list <- lapply(names(blocks), function(nm) {
 })
 combined_mat <- do.call(rbind, combined_list)
 log_msg(sprintf("Combined matrix: %d features × %d samples", nrow(combined_mat), ncol(combined_mat)))
+
+# Samples with zero/non-finite sd across all features carry no information and
+# would make prcomp(scale. = TRUE) abort; drop them explicitly and report.
+sample_sd <- apply(combined_mat, 2, stats::sd)
+bad_samples <- !is.finite(sample_sd) | sample_sd == 0
+if (any(bad_samples)) {
+  dropped <- colnames(combined_mat)[bad_samples]
+  log_msg(sprintf("  WARNING: 剔除 %d 个恒定样本: %s", length(dropped), paste(dropped, collapse = ", ")))
+  combined_mat <- combined_mat[, !bad_samples, drop = FALSE]
+  common_samples <- setdiff(common_samples, dropped)
+  for (nm in names(blocks)) blocks[[nm]] <- blocks[[nm]][, common_samples, drop = FALSE]
+  time_map <- time_map[common_samples]
+  time_levels <- unique(time_map)
+  if (length(common_samples) < 3) stop("剔除恒定样本后共享样本不足 3 个，无法进行三维交联分析")
+}
 
 pca_global <- prcomp(t(combined_mat), scale. = TRUE)
 pca_var <- round(summary(pca_global)$importance[2, 1:3] * 100, 1)

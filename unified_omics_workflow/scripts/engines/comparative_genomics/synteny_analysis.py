@@ -224,6 +224,7 @@ def plot_macrosynteny(synteny_blocks, genome_positions, output_dir, logger):
     if synteny_blocks.empty:
         return
 
+    mb = matplotlib.ticker.FuncFormatter(lambda v, _p: "%g" % round(v / 1e6, 1))
     sp_pairs = synteny_blocks.groupby(["sp1", "sp2"]).size().reset_index()
 
     for _, pair_row in sp_pairs.iterrows():
@@ -233,20 +234,36 @@ def plot_macrosynteny(synteny_blocks, genome_positions, output_dir, logger):
         if pair_blocks.empty:
             continue
 
-        fig, ax = plt.subplots(figsize=(10, 10))
-        colors = [palette[i % len(palette)] for i in range(len(pair_blocks))]
+        fig, ax = plt.subplots(figsize=(8, 8))
+        # 按 sp1 染色体着色，便于区分不同染色体的保守区段
+        chroms = list(dict.fromkeys(pair_blocks["sp1_chrom"].astype(str)))
+        cmap = {c: palette[i % len(palette)] for i, c in enumerate(chroms)}
 
-        for idx, (_, block) in enumerate(pair_blocks.iterrows()):
-            rect = plt.Rectangle(
-                (block["sp1_start"], block["sp2_start"]),
-                block["sp1_end"] - block["sp1_start"],
-                block["sp2_end"] - block["sp2_start"],
-                linewidth=0.5, edgecolor=colors[idx], facecolor=colors[idx], alpha=0.35
-            )
-            ax.add_patch(rect)
+        for _, block in pair_blocks.iterrows():
+            x0, y0 = float(block["sp1_start"]), float(block["sp2_start"])
+            w = float(block["sp1_end"]) - x0
+            h = float(block["sp2_end"]) - y0
+            color = cmap[str(block["sp1_chrom"])]
+            ax.add_patch(plt.Rectangle((x0, y0), w, h, linewidth=0.6,
+                                       edgecolor=color, facecolor=color, alpha=0.45))
 
-        ax.set_xlabel(f"{sp1} Genomic Position (bp)")
-        ax.set_ylabel(f"{sp2} Genomic Position (bp)")
+        # matplotlib 3.x 中 add_patch 不再自动扩展坐标范围，必须显式设定，
+        # 否则图形会停留在默认的 0–1 区间而显示为空白。
+        xmax = float(pair_blocks["sp1_end"].max())
+        ymax = float(pair_blocks["sp2_end"].max())
+        ax.set_xlim(0, xmax * 1.02)
+        ax.set_ylim(0, ymax * 1.02)
+        ax.xaxis.set_major_formatter(mb)
+        ax.yaxis.set_major_formatter(mb)
+
+        if len(chroms) <= 12:
+            from matplotlib.patches import Patch
+            handles = [Patch(facecolor=cmap[c], alpha=0.45, label=str(c)) for c in chroms]
+            ax.legend(handles=handles, title="%s chromosomes" % sp1, fontsize=6,
+                      title_fontsize=7, loc="lower right", frameon=False)
+
+        ax.set_xlabel(f"{sp1} Genomic Position (Mb)")
+        ax.set_ylabel(f"{sp2} Genomic Position (Mb)")
         ax.set_title(f"Macrosynteny: {sp1} vs {sp2}\n({len(pair_blocks)} conserved blocks){_sim_tag(synteny_blocks)}")
         fig.tight_layout()
         safe_name = f"{sp1[:15]}_vs_{sp2[:15]}".replace("/","_").replace(" ","_")

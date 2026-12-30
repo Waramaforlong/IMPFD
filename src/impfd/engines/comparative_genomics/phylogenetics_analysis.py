@@ -164,7 +164,7 @@ def extract_single_copy_sequences(sco_tsv, proteome_dir, output_dir, logger):
                         proteins_in_og.append(rec)
                         break
 
-        if len(proteins_in_og) >= 4:  # Need at least 4 for meaningful tree
+        if len(proteins_in_og) >= 3:  # 3+ taxa is the minimum for a meaningful tree
             og_fasta = os.path.join(sco_dir, f"{og_id}.fasta")
             SeqIO.write(proteins_in_og, og_fasta, "fasta")
             n_written += 1
@@ -232,27 +232,30 @@ def concatenate_supermatrix(trim_dir, output_dir, logger):
     logger.info("Concatenating supermatrix...")
     aln_files = sorted(Path(trim_dir).glob("*.fasta"))
 
+    aln_records = []
+    for aln_file in aln_files:
+        records = list(SeqIO.parse(aln_file, "fasta"))
+        if records:
+            aln_records.append((aln_file.stem, records))
+
     species_seqs = defaultdict(list)
     total_len = 0
     partitions = []
 
-    for aln_file in aln_files:
-        records = list(SeqIO.parse(aln_file, "fasta"))
-        if not records:
-            continue
+    for name, records in aln_records:
         aln_len = len(records[0].seq)
-        start = total_len + 1
+        partitions.append((name, total_len + 1, total_len + aln_len))
         total_len += aln_len
-        partitions.append((aln_file.stem, start, total_len))
-
-        present_species = set()
-        for rec in records:
-            species_seqs[rec.id].append(str(rec.seq))
-            present_species.add(rec.id)
-        # Fill missing species with gaps
+        present = {rec.id: str(rec.seq) for rec in records}
         for sp in species_seqs:
-            if sp not in present_species:
+            if sp not in present:
                 species_seqs[sp].append("-" * aln_len)
+        for sp, seq in present.items():
+            # Species first seen in this partition need gaps for earlier ones
+            if sp not in species_seqs:
+                species_seqs[sp] = [
+                    "-" * (p[2] - p[1] + 1) for p in partitions[:-1]]
+            species_seqs[sp].append(seq)
 
     # Write supermatrix
     supermatrix_file = os.path.join(output_dir, "supermatrix.fasta")
@@ -281,16 +284,18 @@ def run_iqtree(supermatrix, partitions, output_dir, cpus, logger):
     logger.info("Running IQ-TREE phylogenomic inference...")
     prefix = os.path.join(output_dir, "species_tree")
 
+    n_taxa = len(list(SeqIO.parse(supermatrix, "fasta")))
     cmd = [
         "iqtree2" if tool_available("iqtree2") else "iqtree",
         "-s", supermatrix,
         "-p", partitions,
         "-m", "MFP",          # ModelFinder Plus
-        "-B", "1000",         # Ultrafast bootstrap
-        "-nt", str(cpus),
-        "-pre", prefix,
-        "-redo",
     ]
+    if n_taxa >= 4:
+        cmd += ["-B", "1000"]  # Ultrafast bootstrap needs >=4 sequences
+    else:
+        logger.info("Only %d taxa; running ML tree without bootstrap.", n_taxa)
+    cmd += ["-nt", str(cpus), "-pre", prefix, "-redo"]
     run_cmd(cmd, logger, desc="IQ-TREE")
 
     treefile = prefix + ".treefile"
@@ -313,6 +318,8 @@ def visualize_tree(treefile, output_dir, logger):
         return
 
     logger.info("Rendering species tree with ete3...")
+    # ete3 renders through Qt; force the headless backend so it works over SSH
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
         t = Tree(treefile)
         # Style
@@ -352,15 +359,15 @@ def visualize_tree(treefile, output_dir, logger):
 
 
 def _render_placeholder_tree(treefile, output_dir):
-    """Simple matplotlib tree placeholder."""
+    """Headless matplotlib tree drawing (fallback when ete3 cannot render)."""
     try:
-        with open(treefile) as fh:
-            newick = fh.read().strip()
+        from Bio import Phylo
+        tree = Phylo.read(treefile, "newick")
         fig, ax = plt.subplots(figsize=(12, 8))
-        ax.text(0.5, 0.5, f"Phylogenetic Tree\n({len(newick)} chars Newick)\nInstall ete3 for graphical rendering.",
-                ha="center", va="center", fontsize=14, transform=ax.transAxes)
-        ax.set_axis_off()
-        fig.savefig(os.path.join(output_dir, "species_tree.pdf"), dpi=150, bbox_inches="tight")
+        Phylo.draw(tree, axes=ax, do_show=False)
+        ax.set_title("Species Phylogeny (IQ-TREE ML)")
+        fig.savefig(os.path.join(output_dir, "species_tree.pdf"), dpi=300,
+                    bbox_inches="tight")
         plt.close(fig)
     except Exception:
         pass
@@ -470,8 +477,14 @@ def main():
         aln_dir = run_mafft_alignments(sco_dir, args.output_dir, args.cpus, logger)
         trim_dir = trim_alignments(aln_dir, args.output_dir, logger=logger)
         supermatrix, partitions = concatenate_supermatrix(trim_dir, args.output_dir, logger)
-        treefile = run_iqtree(supermatrix, partitions, args.output_dir, args.cpus, logger)
-        visualize_tree(treefile, args.output_dir, logger)
+        taxa = list(SeqIO.parse(supermatrix, "fasta"))
+        if len(taxa) >= 3 and len(taxa[0].seq) > 0:
+            treefile = run_iqtree(supermatrix, partitions, args.output_dir, args.cpus, logger)
+            visualize_tree(treefile, args.output_dir, logger)
+        else:
+            logger.warning("Supermatrix has %d taxa and %d sites; need >=3 taxa "
+                           "with aligned positions. Skipping species tree.",
+                           len(taxa), len(taxa[0].seq) if taxa else 0)
 
     # Expansion analysis (always run if OG matrix exists)
     if args.orthogroups_tsv and os.path.isfile(args.orthogroups_tsv):

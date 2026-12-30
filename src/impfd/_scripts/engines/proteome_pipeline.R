@@ -218,6 +218,12 @@ detect_format <- function(path) {
     csv_files <- grep("\\.csv$", files, value = TRUE)
     if (length(csv_files) > 0) return("generic")
   }
+  # A file path can point at a search-engine table directly; identify it by
+  # its conventional filename before falling back to the generic CSV reader.
+  base <- basename(path)
+  if (grepl("proteinGroups\\.txt$", base)) return("maxquant")
+  if (grepl("combined_protein\\.tsv$", base)) return("fragpipe")
+  if (grepl("pg_matrix\\.tsv$", base)) return("diann")
   if (grepl("\\.csv$|\\.tsv$|\\.txt$", path)) return("generic")
   return("maxquant")
 }
@@ -315,7 +321,9 @@ if (!is.null(data$raw) && nrow(data$raw) == nrow(mat_raw)) {
 
 # Filter: keep proteins with >= 2 valid values in at least one group
 if (!is.null(DESIGN_CSV) && file.exists(DESIGN_CSV)) {
-  design <- read.csv(DESIGN_CSV, stringsAsFactors = FALSE)
+  # Sample IDs such as "00"/"01" must stay strings: read.csv would otherwise
+  # coerce them to integers and they would no longer match the matrix columns.
+  design <- read.csv(DESIGN_CSV, stringsAsFactors = FALSE, colClasses = "character")
   groups <- unique(design$group)
   # The design's sample names must match the matrix column names. Silently
   # accepting a mismatch would drop every protein and fail later with an
@@ -353,7 +361,7 @@ hist(miss_pct, breaks = 50, col = pal[1], border = "white",
 barplot(sort(colSums(is.na(mat_filt)), decreasing = TRUE),
         col = pal[2], border = NA, las = 2, cex.names = 0.6,
         main = "Missing per Sample")
-dev.off()
+invisible(dev.off())
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 3: NORMALIZATION
@@ -395,7 +403,7 @@ pdf(file.path(fig_dir, "02_Normalization_Boxplot.pdf"), width = 12, height = 6)
 par(mfrow = c(1, 2))
 boxplot(mat_raw, las = 2, cex.axis = 0.6, main = "Before Normalization", col = pal[1:3])
 boxplot(mat_imp, las = 2, cex.axis = 0.6, main = "After Normalization + Imputation", col = pal[1:3])
-dev.off()
+invisible(dev.off())
 log_msg("Normalization complete")
 write.csv(mat_imp, file.path(tab_dir, "protein_matrix_normalized.csv"))
 
@@ -461,7 +469,10 @@ write.csv(de_df, file.path(tab_dir, "differential_proteins.csv"), row.names = FA
 log_msg("━━━ STEP 5: Volcano & MA plots ━━━")
 
 n_comps <- min(4, length(all_de))
-pdf(file.path(fig_dir, "03_Volcano_MA_Plots.pdf"), width = 12, height = 5 * n_comps)
+# One comparison per page, so the page is 12x5 inches for every comparison.
+# Height must NOT scale with n_comps: each print() already opens a new page, and a
+# taller page would stretch a single comparison over the full device height.
+pdf(file.path(fig_dir, "03_Volcano_MA_Plots.pdf"), width = 12, height = 5)
 for (comp_name in names(all_de)[1:n_comps]) {
   de <- all_de[[comp_name]]
   n_up <- sum(de$significant & de$log2FC > 0); n_down <- sum(de$significant & de$log2FC < 0)
@@ -485,12 +496,18 @@ for (comp_name in names(all_de)[1:n_comps]) {
 
   print(p1 + p2)
 }
-dev.off()
+invisible(dev.off())
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 6: PCA & CLUSTERING
 # ══════════════════════════════════════════════════════════════════════════════
 log_msg("━━━ STEP 6: PCA & clustering ━━━")
+
+# ComplexHeatmap prints a rasterisation advisory on every draw; silence it so
+# the console log contains only this pipeline's own progress messages.
+# ht_opt is a GlobalOptionsFun object from the attached package; qualifying the
+# target as ComplexHeatmap::ht_opt would assign into the namespace and fail.
+try(ht_opt$message <- FALSE, silent = TRUE)
 
 pca_res <- prcomp(t(mat_imp), scale. = TRUE)
 pca_scores <- as.data.frame(pca_res$x)
@@ -500,7 +517,9 @@ pca_var <- round(summary(pca_res)$importance[2, 1:2] * 100, 1)
 
 pdf(file.path(fig_dir, "04_PCA_Heatmap.pdf"), width = 14, height = 7)
 g1 <- ggplot(pca_scores, aes(PC1, PC2, color = group, label = sample)) +
-  geom_point(size = 3) + geom_text(vjust = -1, size = 3) +
+  # show.legend=FALSE on the text layer: ggplot2 >= 4 otherwise draws a stray
+  # "a" key (the default text glyph) at the end of the colour legend
+  geom_point(size = 3) + geom_text(vjust = -1, size = 3, show.legend = FALSE) +
   scale_color_manual(values = pal) +
   labs(title = "PCA - Protein Expression", x = paste0("PC1 (", pca_var[1], "%)"),
        y = paste0("PC2 (", pca_var[2], "%)")) + theme_my()
@@ -514,12 +533,29 @@ hm <- ComplexHeatmap::Heatmap(t(scale(t(mat_imp[top_var, ]))), name = "Z-score",
   column_title = "Top 50 Variable Proteins", row_names_gp = grid::gpar(fontsize = 5),
   use_raster = TRUE)
 draw(hm)
-dev.off()
+invisible(dev.off())
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 7: FUNCTIONAL ENRICHMENT (GO/KEGG/InterPro/KOG)
 # ══════════════════════════════════════════════════════════════════════════════
 log_msg("━━━ STEP 7: Functional enrichment ━━━")
+
+# ── Bubble-plot scales resilient to degenerate results ──────────────────────
+# When no term clears correction, every FDR equals 1 and every fold enrichment
+# can be identical. A continuous fill scale then collapses into one solid colour
+# bar and the axis emits the same tick repeatedly, so switch to a fixed fill and
+# a single explicit tick in that case.
+enrich_bubble_scales <- function(x_vals, fill_vals, option) {
+  xr <- range(x_vals); fr <- range(fill_vals)
+  list(
+    x = if (diff(xr) == 0) scale_x_continuous(breaks = xr[1]) else scale_x_continuous(),
+    fill = if (diff(fr) == 0) {
+      scale_fill_gradient(low = pal[2], high = pal[2], guide = "none")
+    } else {
+      scale_fill_viridis_c(option = option)
+    }
+  )
+}
 
 # Collect significant proteins from all comparisons
 sig_proteins <- unique(de_df$protein[de_df$significant])
@@ -609,17 +645,18 @@ if (is.null(ANNOT_TABLE)) {
 
     plot_df <- head(enrich_results, 20)   # full table is written above; plot top 20 by FDR
     plot_df$negLog10FDR <- -log10(pmax(plot_df$padj, .Machine$double.xmin))
+    sc <- enrich_bubble_scales(plot_df$negLog10FDR, plot_df$negLog10FDR, "magma")
     pdf(file.path(fig_dir, "05_Functional_Enrichment.pdf"), width = 10, height = 6)
     g <- ggplot(plot_df, aes(x = negLog10FDR, y = reorder(category, negLog10FDR),
                              size = n_overlap, fill = negLog10FDR)) +
-      geom_point(shape = 21) + scale_fill_viridis_c(option = "magma") +
+      geom_point(shape = 21) + sc$fill + sc$x +
       labs(title = sprintf("GO/KEGG/InterPro/KOG Enrichment (top %d of %d terms by FDR)",
                            nrow(plot_df), nrow(enrich_results)),
            subtitle = sprintf("%d significant proteins vs %d quantified",
                               length(sig_proteins), length(background)),
            x = "-log10(FDR)", y = "") + theme_my()
     print(g)
-    dev.off()
+    invisible(dev.off())
     log_msg(sprintf("Functional enrichment: %d terms tested, BH-adjusted (from %s)",
                     nrow(enrich_results), ANNOT_TABLE))
   }
@@ -682,7 +719,7 @@ if (is.null(PPI_TABLE)) {
       plot(1, type = "n", axes = FALSE, xlab = "", ylab = "")
       text(1, 1, "igraph package not available\nInstall for network visualization", cex = 1.2)
     }
-    dev.off()
+    invisible(dev.off())
   }
 }
 
@@ -718,15 +755,16 @@ if (is.null(DOMAIN_TABLE)) {
 
     plot_df <- head(domain_enrich, 12)   # ordered by BH-adjusted p-value
     plot_df$negLog10FDR <- -log10(pmax(plot_df$padj, .Machine$double.xmin))
-    pdf(file.path(fig_dir, "07_Domain_Enrichment.pdf"), width = 8, height = 6)
+    sc <- enrich_bubble_scales(plot_df$fold_enrichment, plot_df$negLog10FDR, "plasma")
+    pdf(file.path(fig_dir, "07_Domain_Enrichment.pdf"), width = 10, height = 6)
     g <- ggplot(plot_df, aes(x = fold_enrichment, y = reorder(domain, fold_enrichment),
            size = n_overlap, fill = negLog10FDR)) +
-      geom_point(shape = 21) + scale_fill_viridis_c(option = "plasma") +
-      labs(title = sprintf("Protein Domain Enrichment (top %d of %d domains by FDR)",
+      geom_point(shape = 21) + sc$fill + sc$x +
+      labs(title = sprintf("Protein Domain Enrichment\n(top %d of %d domains by FDR)",
                            nrow(plot_df), nrow(domain_enrich)),
            x = "Fold Enrichment", y = "") + theme_my()
     print(g)
-    dev.off()
+    invisible(dev.off())
     log_msg(sprintf("Domain enrichment: %d domains tested, BH-adjusted (from %s)",
                     nrow(domain_enrich), DOMAIN_TABLE))
   }
@@ -768,7 +806,7 @@ if (is.null(LOC_TABLE)) {
       labs(title = "Subcellular Localization", x = "", y = "Number of Proteins") +
       theme_my() + theme(legend.position = "none")
     print(g)
-    dev.off()
+    invisible(dev.off())
   }
 }
 
@@ -844,7 +882,7 @@ if (is.null(PTM_TABLE)) {
       labs(title = "Post-Translational Modifications", x = "", y = "Number of Sites") +
       theme_my() + theme(legend.position = "none") + expand_limits(y = max(ptm_data$n_sites) * 1.3)
     print(g)
-    dev.off()
+    invisible(dev.off())
   }
 }
 
@@ -882,7 +920,7 @@ if (length(uniq_groups) >= 2) {
       labs(title = "RF Feature Importance (Top 20 Proteins)", x = "Mean Decrease Accuracy", y = "") +
       theme_my()
     print(g)
-    dev.off()
+    invisible(dev.off())
 
     rf_importance <- data.frame(protein = rownames(rf_imp),
                                  MeanDecreaseAccuracy = rf_imp[, "MeanDecreaseAccuracy"],
@@ -918,7 +956,7 @@ grid::grid.text(sprintf("Sections skipped for missing real input: %d (%s)",
   length(skipped_sections),
   if (length(skipped_sections) == 0) "none" else "see skipped_sections.tsv"),
   y = 0.42, gp = grid::gpar(fontsize = 10, col = "grey60"))
-dev.off()
+invisible(dev.off())
 
 if (length(skipped_sections) > 0) {
   log_msg(sprintf("%d section(s) skipped for missing real input:", length(skipped_sections)))

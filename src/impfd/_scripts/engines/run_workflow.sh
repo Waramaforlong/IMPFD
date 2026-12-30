@@ -89,6 +89,8 @@ NQ_TREAT="${NQ_TREAT:-}"                  # nine-quadrant treatment group (auto 
 # ── Comparative / multi-species inputs ─────────────────────────────────────
 SPECIES_CONFIG="${SPECIES_CONFIG:-}"          # multi-species config CSV
 SPECIES_TREE="${SPECIES_TREE:-}"              # Newick species tree for phylo-aware analysis
+SYNTENY_BLOCKS="${SYNTENY_BLOCKS:-}"          # precomputed MCScanX collinearity blocks (TSV)
+FAMILY_ASSIGNMENTS="${FAMILY_ASSIGNMENTS:-}"  # gene family assignment TSV from classify_gene_families.py
 FEATURE_MERGE_MODE="${FEATURE_MERGE_MODE:-union}"  # union | intersection | ref-guided
 REFERENCE_SPECIES="${REFERENCE_SPECIES:-}"    # ref species for ref-guided merge
 BATCH_CORRECTION="${BATCH_CORRECTION:-combat}" # combat | none
@@ -108,6 +110,11 @@ PROTEOME_INPUT="${PROTEOME_INPUT:-}"               # proteinGroups.txt / generic
 PROTEOME_DESIGN="${PROTEOME_DESIGN:-}"             # experimental design CSV (sample,group)
 PROTEOME_SPECIES="${PROTEOME_SPECIES:-fungus}"     # species name for annotation
 PROTEOME_PTM="${PROTEOME_PTM:-none}"               # PTM analysis: phospho|acetyl|ubiquitin|none
+PROTEOME_ANNOTATION="${PROTEOME_ANNOTATION:-}"     # protein -> term table (GO/KEGG/KOG)
+PROTEOME_DOMAINS="${PROTEOME_DOMAINS:-}"           # protein -> domain table (InterPro/Pfam)
+PROTEOME_LOCALIZATION="${PROTEOME_LOCALIZATION:-}" # protein -> compartment table
+PROTEOME_PPI="${PROTEOME_PPI:-}"                   # STRING-style interaction edge table
+PROTEOME_PTM_FILE="${PROTEOME_PTM_FILE:-}"         # PTM site table for step 11
 # ── 3D Integration inputs ─────────────────────────────────────────────────────
 INTEG3D_GENE="${INTEG3D_GENE:-}"                   # gene matrix for 3D integration
 INTEG3D_METAB="${INTEG3D_METAB:-}"                 # metabolite matrix for 3D integration
@@ -205,6 +212,11 @@ Proteomics inputs (MaxQuant / FragPipe / DIA-NN / generic CSV):
   --proteome-design <csv>  Experimental design CSV (sample,group columns).
   --proteome-species <s>   Species name for annotation (default: fungus).
   --proteome-ptm <list>    PTM analysis: phospho, acetyl, ubiquitin, none (default: none).
+  --proteome-annotation <tsv>  Protein -> GO/KEGG/KOG term table (long format).
+  --proteome-domains <tsv>     Protein -> InterPro/Pfam domain table.
+  --proteome-localization <tsv> Protein -> subcellular compartment table.
+  --proteome-ppi <tsv>         STRING-style interaction edge table.
+  --proteome-ptm-file <tsv>    PTM site table for step 11.
 
 3D Multi-Omics Integration (time-series transcriptome × metabolome × proteome):
   --integ3d-gene <csv>     Gene expression matrix CSV for 3D integration.
@@ -222,6 +234,8 @@ Shared:
   --output <dir>          Output root (default: results_<timestamp>).
   --threads <int>         Threads (default: 8).
   --palette <name>        nature | science | cell | coastal (default: nature).
+  --padj <f>              BH-adjusted p-value cutoff (default: 0.05).
+  --log2fc <f>            |log2 fold-change| cutoff (default: 1.0).
   --config <file>         Source extra KEY=VALUE overrides from a file.
   --dry-run               Print the plan and validate inputs without executing.
   -h, --help              Show this help.
@@ -259,10 +273,14 @@ parse_args() {
       --nq-treat)            NQ_TREAT="$2";              shift 2 ;;
       --threads)             THREADS="$2";               shift 2 ;;
       --palette)             COLOR_PALETTE="$2";         shift 2 ;;
+      --padj)                PADJ_CUTOFF="$2";           shift 2 ;;
+      --log2fc)              LOG2FC_CUTOFF="$2";         shift 2 ;;
       --comparative-mode)    COMPARATIVE_MODE="$2";      shift 2 ;;
       --gene-families)       GENE_FAMILIES="$2";         shift 2 ;;
       --species-config)      SPECIES_CONFIG="$2";        shift 2 ;;
       --species-tree)        SPECIES_TREE="$2";          shift 2 ;;
+      --synteny-blocks)      SYNTENY_BLOCKS="$2";        shift 2 ;;
+      --family-assignments)  FAMILY_ASSIGNMENTS="$2";    shift 2 ;;
       --feature-merge-mode)  FEATURE_MERGE_MODE="$2";    shift 2 ;;
       --reference-species)   REFERENCE_SPECIES="$2";     shift 2 ;;
       --batch-correction)    BATCH_CORRECTION="$2";      shift 2 ;;
@@ -277,6 +295,11 @@ parse_args() {
       --proteome-design)     PROTEOME_DESIGN="$2";       shift 2 ;;
       --proteome-species)    PROTEOME_SPECIES="$2";      shift 2 ;;
       --proteome-ptm)        PROTEOME_PTM="$2";          shift 2 ;;
+      --proteome-annotation) PROTEOME_ANNOTATION="$2";   shift 2 ;;
+      --proteome-domains)    PROTEOME_DOMAINS="$2";      shift 2 ;;
+      --proteome-localization) PROTEOME_LOCALIZATION="$2"; shift 2 ;;
+      --proteome-ppi)        PROTEOME_PPI="$2";          shift 2 ;;
+      --proteome-ptm-file)   PROTEOME_PTM_FILE="$2";     shift 2 ;;
       --integ3d-gene)        INTEG3D_GENE="$2";          shift 2 ;;
       --integ3d-metab)       INTEG3D_METAB="$2";         shift 2 ;;
       --integ3d-protein)     INTEG3D_PROTEIN="$2";       shift 2 ;;
@@ -577,7 +600,7 @@ run_comparative_transcriptome() {
 
   # Multi-species mode
   local spec_config="${SPECIES_CONFIG:-}"
-  if [[ -z "$spec_config" ]]; then
+  if [[ -z "$spec_config" || ! -f "$spec_config" ]]; then
     log_warn "No --species-config provided. Multi-species mode requires a species config table."
     log_warn "Falling back to single-species family-aware mode."
     run_transcriptome_family_aware
@@ -586,13 +609,48 @@ run_comparative_transcriptome() {
 
   log_info "Multi-species config: $spec_config"
 
-  # 1) Orthology analysis (OrthoFinder)
+  # Build one staging dir per file type; each species gets a single stem
+  # (species_id) shared by its .faa/.fna/.gff3, which the engines rely on
+  # to match proteomes with genomes and annotations.
+  local stage="$TRANS_OUT_DIR/comparative/_staging"
+  mkdir -p "$stage/proteomes" "$stage/genomes" "$stage/gff"
+  python3 - "$spec_config" "$stage" <<'PY' || log_warn "Species staging had issues"
+import csv, glob, os, sys
+
+cfg, stage = sys.argv[1], sys.argv[2]
+patterns = {
+    "proteomes": (["*.faa", "*.pep"], ".faa"),
+    "genomes": (["*.fna", "*.fa"], ".fna"),
+    "gff": (["*.gff3", "*.gff"], ".gff3"),
+}
+for row in csv.DictReader(open(cfg)):
+    sid = (row.get("species_id") or "").strip()
+    raw = (row.get("raw_dir") or "").strip()
+    if not sid or not raw or not os.path.isdir(raw):
+        continue
+    for kind, (pats, ext) in patterns.items():
+        hits = []
+        for pat in pats:
+            hits.extend(sorted(glob.glob(os.path.join(raw, pat))))
+        if not hits:
+            continue
+        dst = os.path.join(stage, kind, sid + ext)
+        if not os.path.lexists(dst):
+            os.symlink(os.path.abspath(hits[0]), dst)
+        print("[stage] %-10s %s <- %s" % (kind, sid, hits[0]))
+PY
+
+  local comp_dir="$TRANS_OUT_DIR/comparative"
+  local ortho_dir="$comp_dir/orthology"
+
+  # 1) Orthology analysis (reciprocal best BLAST + MCL)
   log_info "[COMP-1] Orthologous gene identification"
   if [[ -f "$ENGINE_DIR/comparative_genomics/orthology_analysis.py" ]]; then
     python3 "$ENGINE_DIR/comparative_genomics/orthology_analysis.py" \
-      --config "$spec_config" \
-      --output "$TRANS_OUT_DIR/comparative/orthology" \
-      2>&1 | tee "$TRANS_OUT_DIR/comparative/orthology.log" || \
+      --proteome_dir "$stage/proteomes" \
+      --output_dir "$ortho_dir" \
+      --method rbb --cpus "$THREADS" \
+      2>&1 | tee "$comp_dir/orthology.log" || \
       log_warn "Orthology analysis had issues"
   fi
 
@@ -600,43 +658,74 @@ run_comparative_transcriptome() {
   log_info "[COMP-2] Phylogenomic tree construction"
   if [[ -f "$ENGINE_DIR/comparative_genomics/phylogenetics_analysis.py" ]]; then
     python3 "$ENGINE_DIR/comparative_genomics/phylogenetics_analysis.py" \
-      --config "$spec_config" \
-      --output "$TRANS_OUT_DIR/comparative/phylogeny" \
-      2>&1 | tee "$TRANS_OUT_DIR/comparative/phylogeny.log" || \
+      --proteome_dir "$stage/proteomes" \
+      --orthogroups_tsv "$ortho_dir/orthogroup_copy_number_matrix.tsv" \
+      --single_copy_tsv "$ortho_dir/single_copy_orthologs.tsv" \
+      --output_dir "$comp_dir/phylogeny" \
+      --cpus "$THREADS" \
+      2>&1 | tee "$comp_dir/phylogeny.log" || \
       log_warn "Phylogeny analysis had issues"
   fi
 
   # 3) Synteny & collinearity
   log_info "[COMP-3] Synteny and collinearity analysis"
   if [[ -f "$ENGINE_DIR/comparative_genomics/synteny_analysis.py" ]]; then
+    local blocks_opt=()
+    if [[ -n "${SYNTENY_BLOCKS:-}" && -f "${SYNTENY_BLOCKS:-}" ]]; then
+      blocks_opt=(--blocks_tsv "$SYNTENY_BLOCKS")
+      log_info "Using precomputed collinearity blocks: $SYNTENY_BLOCKS"
+    else
+      log_warn "No --synteny-blocks provided; de-novo collinearity detection is not implemented."
+    fi
     python3 "$ENGINE_DIR/comparative_genomics/synteny_analysis.py" \
-      --config "$spec_config" \
-      --output "$TRANS_OUT_DIR/comparative/synteny" \
-      2>&1 | tee "$TRANS_OUT_DIR/comparative/synteny.log" || \
+      --proteome_dir "$stage/proteomes" \
+      --genome_dir "$stage/genomes" \
+      --gff_dir "$stage/gff" \
+      --orthogroups_tsv "$ortho_dir/orthogroup_copy_number_matrix.tsv" \
+      "${blocks_opt[@]}" \
+      --output_dir "$comp_dir/synteny" \
+      --cpus "$THREADS" \
+      2>&1 | tee "$comp_dir/synteny.log" || \
       log_warn "Synteny analysis had issues"
   fi
 
   # 4) Genome structural variation
   log_info "[COMP-4] Genome structural variation analysis"
-  if [[ -f "$ENGINE_DIR/comparative_genomics/genome_sv_analysis.py" ]]; then
+  if [[ ! -f "$comp_dir/synteny/synteny_blocks.tsv" ]]; then
+    log_warn "Skipping genome SV analysis: no synteny blocks table was produced."
+  elif [[ -f "$ENGINE_DIR/comparative_genomics/genome_sv_analysis.py" ]]; then
     python3 "$ENGINE_DIR/comparative_genomics/genome_sv_analysis.py" \
-      --config "$spec_config" \
-      --output "$TRANS_OUT_DIR/comparative/genome_sv" \
-      2>&1 | tee "$TRANS_OUT_DIR/comparative/genome_sv.log" || \
+      --genome_dir "$stage/genomes" \
+      --gff_dir "$stage/gff" \
+      --synteny_blocks "$comp_dir/synteny/synteny_blocks.tsv" \
+      --output_dir "$comp_dir/genome_sv" \
+      --cpus "$THREADS" \
+      2>&1 | tee "$comp_dir/genome_sv.log" || \
       log_warn "Genome SV analysis had issues"
   fi
 
-  # 5) Cross-species expression matrix (ComBat-seq)
-  log_info "[COMP-5] Cross-species expression normalization"
-  if [[ -f "$ENGINE_DIR/comparative_genomics/run_comparative_genomics.py" ]]; then
-    python3 "$ENGINE_DIR/comparative_genomics/run_comparative_genomics.py" \
-      --config "$spec_config" \
-      --output "$TRANS_OUT_DIR/comparative" \
-      2>&1 | tee "$TRANS_OUT_DIR/comparative/cross_species.log" || \
-      log_warn "Cross-species analysis had issues"
+  # 5) Gene family deep dissection
+  log_info "[COMP-5] Gene family deep dissection"
+  if [[ -f "$ENGINE_DIR/comparative_genomics/gene_family_deep_analysis.py" ]]; then
+    local fam_opt=()
+    if [[ -n "${FAMILY_ASSIGNMENTS:-}" && -f "${FAMILY_ASSIGNMENTS:-}" ]]; then
+      fam_opt=(--family_assignments "$FAMILY_ASSIGNMENTS")
+      log_info "Using gene family assignments: $FAMILY_ASSIGNMENTS"
+    else
+      log_warn "No --family-assignments provided; run classify_gene_families.py first."
+    fi
+    python3 "$ENGINE_DIR/comparative_genomics/gene_family_deep_analysis.py" \
+      --proteome_dir "$stage/proteomes" \
+      --genome_dir "$stage/genomes" \
+      --gff_dir "$stage/gff" \
+      "${fam_opt[@]}" \
+      --output_dir "$comp_dir/gene_family" \
+      --cpus "$THREADS" \
+      2>&1 | tee "$comp_dir/gene_family.log" || \
+      log_warn "Gene family deep analysis had issues"
   fi
 
-  log_info "Comparative transcriptomics complete → $TRANS_OUT_DIR/comparative"
+  log_info "Comparative transcriptomics complete → $comp_dir"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -804,6 +893,11 @@ run_proteome() {
       --species "$PROTEOME_SPECIES" \
       --palette "$COLOR_PALETTE" \
       --ptm "$PROTEOME_PTM" \
+      --annotation "${PROTEOME_ANNOTATION:-}" \
+      --domains "${PROTEOME_DOMAINS:-}" \
+      --localization "${PROTEOME_LOCALIZATION:-}" \
+      --ppi "${PROTEOME_PPI:-}" \
+      --ptm-file "${PROTEOME_PTM_FILE:-}" \
       --padj "$PADJ_CUTOFF" \
       --log2fc "$LOG2FC_CUTOFF" \
       --threads "$THREADS" \

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
-  Box, Typography, Card, CardContent, Grid, Chip,
+  Box, Typography, Card, CardContent, Grid, Chip, Button,
   LinearProgress, IconButton, Collapse, alpha,
   Zoom, Fade,
 } from '@mui/material'
@@ -12,6 +13,7 @@ import ErrorIcon from '@mui/icons-material/Error'
 import HourglassEmptyIcon from '@mui/icons-material/HourglassEmpty'
 import CancelIcon from '@mui/icons-material/Cancel'
 import BiotechIcon from '@mui/icons-material/Biotech'
+import FolderOpenIcon from '@mui/icons-material/FolderOpen'
 import api from '../api/client'
 import { EMERALD, INDIGO, SLATE } from '../theme'
 
@@ -72,6 +74,7 @@ const STAT_CARDS = [
 ]
 
 export default function DashboardPage() {
+  const navigate = useNavigate()
   const [jobs, setJobs] = useState<Job[]>([])
   const [expandedJob, setExpandedJob] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -222,6 +225,17 @@ export default function DashboardPage() {
                       </Box>
                     </Box>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                      {job.status === 'completed' && (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<FolderOpenIcon sx={{ fontSize: 16 }} />}
+                          onClick={(e) => { e.stopPropagation(); navigate(`/results/${job.id}`) }}
+                          sx={{ borderRadius: 2, fontSize: 12 }}
+                        >
+                          查看结果
+                        </Button>
+                      )}
                       <Typography variant="caption" color="text.disabled" sx={{ fontFamily: 'monospace' }}>
                         {job.id.slice(0, 8)}...
                       </Typography>

@@ -63,6 +63,23 @@ report_lines <- c(
   ""
 )
 
+# Read a numeric feature matrix, dropping non-numeric annotation rows
+# (e.g. a group-label row such as "Label,A,A,...") that would otherwise
+# coerce every column to character and break downstream variance filtering.
+read_numeric_matrix <- function(path, label) {
+  df <- read.csv(path, row.names = 1, check.names = FALSE)
+  keep <- vapply(seq_len(nrow(df)), function(i) {
+    all(is.finite(suppressWarnings(as.numeric(unlist(df[i, ], use.names = FALSE)))))
+  }, logical(1))
+  if (any(!keep)) {
+    cat(sprintf("  Dropped %d non-numeric annotation row(s) from %s matrix\n",
+                sum(!keep), label))
+  }
+  df <- df[keep, , drop = FALSE]
+  df[] <- lapply(df, function(x) suppressWarnings(as.numeric(as.character(x))))
+  df
+}
+
 # ═══════════════════════════════════════════════════════════════════
 # I1. PER-GROUP O2PLS
 # ═══════════════════════════════════════════════════════════════════
@@ -74,8 +91,8 @@ cat("  command line; execute once per group to obtain a true per-group compariso
 i1_status <- "not computed (inputs missing, < 6 common samples, or OmicsPLS unavailable)"
 o2pls_summary <- data.frame()
 if (gene_csv != "" && file.exists(gene_csv) && metab_csv != "" && file.exists(metab_csv)) {
-  gene_mat <- read.csv(gene_csv, row.names = 1, check.names = FALSE)
-  meta_mat <- read.csv(metab_csv, row.names = 1, check.names = FALSE)
+  gene_mat <- read_numeric_matrix(gene_csv, "gene")
+  meta_mat <- read_numeric_matrix(metab_csv, "metabolite")
 
   cat(sprintf("  Gene matrix: %d genes x %d samples\n", nrow(gene_mat), ncol(gene_mat)))
   cat(sprintf("  Metab matrix: %d features x %d samples\n", nrow(meta_mat), ncol(meta_mat)))
@@ -173,8 +190,8 @@ if (comparative_mode == "multi") {
 cat("\n═══ I5. Conserved Gene-Metabolite Association Pairs ═══\n")
 i5_status <- "not computed (inputs missing or < 6 common samples)"
 if (gene_csv != "" && metab_csv != "" && file.exists(gene_csv) && file.exists(metab_csv)) {
-  gene_mat <- read.csv(gene_csv, row.names = 1, check.names = FALSE)
-  meta_mat <- read.csv(metab_csv, row.names = 1, check.names = FALSE)
+  gene_mat <- read_numeric_matrix(gene_csv, "gene")
+  meta_mat <- read_numeric_matrix(metab_csv, "metabolite")
   common <- intersect(colnames(gene_mat), colnames(meta_mat))
 
   if (length(common) >= 6) {

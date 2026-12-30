@@ -59,6 +59,8 @@ pal_file <- .pal_candidates[file.exists(.pal_candidates)][1]
 if (!is.na(pal_file)) source(pal_file)
 
 # ── Parse CLI args ──────────────────────────────────────────────────────────
+# 批量运行的包提示与绘图警告不具诊断价值，关闭终端回显；真实错误仍以异常形式中止。
+options(warn = -1)
 args <- commandArgs(trailingOnly = TRUE)
 parse_arg <- function(args, flag, default = NULL) {
   idx <- which(args == flag)
@@ -146,12 +148,17 @@ load_spatial_data <- function(input_dir, tech) {
     mtx_dir <- file.path(input_dir, "filtered_feature_bc_matrix")
     if (file.exists(file.path(mtx_dir, "matrix.mtx.gz"))) {
       log_msg("Loading 10X-format sparse matrix...")
-      counts <- as.matrix(Matrix::readMM(file.path(mtx_dir, "matrix.mtx.gz")))
-      barcodes <- read.csv(file.path(mtx_dir, "barcodes.tsv.gz"), header = FALSE, stringsAsFactors = FALSE)[,1]
-      features <- read.csv(file.path(mtx_dir, "features.tsv.gz"), header = FALSE, stringsAsFactors = FALSE)[,2]
+      # 10X 的 barcodes.tsv.gz / features.tsv.gz 是无表头的制表符分隔文件，
+      # 必须用 read.delim；features 第二列为基因符号（早期版本为单列 ID）。
+      counts <- Matrix::readMM(file.path(mtx_dir, "matrix.mtx.gz"))
+      barcodes <- read.delim(file.path(mtx_dir, "barcodes.tsv.gz"), header = FALSE,
+                             stringsAsFactors = FALSE)[, 1]
+      feat_tab <- read.delim(file.path(mtx_dir, "features.tsv.gz"), header = FALSE,
+                             stringsAsFactors = FALSE)
+      features <- if (ncol(feat_tab) >= 2) feat_tab[, 2] else feat_tab[, 1]
       rownames(counts) <- make.unique(features)
       colnames(counts) <- barcodes
-      counts <- Matrix::Matrix(t(counts), sparse = TRUE)  # genes × spots
+      counts <- Matrix::t(counts)  # genes × spots
     } else {
       stop("No counts.csv or filtered_feature_bc_matrix found in ", input_dir)
     }
@@ -231,7 +238,7 @@ p3 <- ggplot(spot_qc, aes(x = "All spots", y = pct_mito)) +
   geom_violin(fill = pal[3], alpha = 0.6) + geom_boxplot(width = 0.15, fill = "white") +
   labs(title = "Mitochondrial %", y = "% Mito UMIs", x = "") + theme_my()
 print(p1 + p2 + p3)
-dev.off()
+invisible(dev.off())
 log_msg("QC figures saved")
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -264,12 +271,22 @@ log_msg(sprintf("Normalized: %d genes × %d spots", nrow(norm_mat), ncol(norm_ma
 # SCTransform-style variance stabilization (if Seurat available)
 if (requireNamespace("Seurat", quietly = TRUE) && requireNamespace("sctransform", quietly = TRUE)) {
   log_msg("Running SCTransform variance stabilization...")
+  # sctransform 经 future 并行时会导出基因×spot 大矩阵；默认 500 MiB 上限
+  # 在真实数据上必然触发，将上限提高到 4 GiB（实测约 0.7 GiB）。
+  options(future.globals.maxSize = 4096 * 1024^2)
   tryCatch({
     sct_counts <- as.matrix(counts_filt)
     sct_res <- sctransform::vst(sct_counts, return_cell_attr = TRUE,
                                  n_genes = 3000, verbosity = 0)
     norm_mat_sct <- sct_res$y  # Pearson residuals
-    hvgs <- sct_res$genes_log_scale$gene[1:min(3000, nrow(sct_counts))]
+    # 新版 sctransform 把基因级统计放在 gene_attr（旧版为 genes_log_scale），
+    # 按残差方差取 HVG；取不到即抛错，交给下方回退分支。
+    ga <- sct_res$gene_attr
+    hvgs <- if (!is.null(ga) && nrow(ga) > 0 && "variance" %in% colnames(ga)) {
+      g <- rownames(ga)[order(ga$variance, decreasing = TRUE)]
+      head(g[!is.na(g)], min(3000, length(g)))
+    } else character(0)
+    if (length(hvgs) < 2) stop("sctransform returned no gene_attr/variance")
     log_msg(sprintf("SCTransform: %d HVGs selected", length(hvgs)))
 
     # Save SCT results
@@ -277,7 +294,9 @@ if (requireNamespace("Seurat", quietly = TRUE) && requireNamespace("sctransform"
               row.names = FALSE)
   }, error = function(e) {
     log_msg("SCTransform failed, using log-normalized data: ", e$message)
-    hvgs <- head(order(apply(norm_counts, 1, var), decreasing = TRUE), 2000)
+    # 错误处理器是独立函数作用域：<- 出了函数即丢弃，必须 <<- 写回脚本环境；
+    # 且 HVG 需取基因名（rownames），用 order() 的行号索引下游 which 匹配不到。
+    hvgs <<- rownames(norm_counts)[head(order(apply(norm_counts, 1, var), decreasing = TRUE), 2000)]
   })
 } else {
   # Manual HVG selection by variance
@@ -331,7 +350,7 @@ g2 <- ggplot(umap_df, aes(UMAP1, UMAP2)) +
   geom_point(size = 0.8, colour = pal[3], alpha = 0.6) +
   labs(title = "Spatial UMAP") + theme_my()
 print(g1 + g2)
-dev.off()
+invisible(dev.off())
 
 # Save reduced dimensions
 write.csv(cbind(pca_scores[, pc_cols(10), drop = FALSE], umap_coords),
@@ -353,7 +372,7 @@ for (g in top_hvg) {
        pch = 16, cex = 0.8, main = g,
        xlab = "X", ylab = "Y")
 }
-dev.off()
+invisible(dev.off())
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 5: SPATIAL CLUSTERING
@@ -417,7 +436,7 @@ g2 <- ggplot(cluster_df, aes(UMAP1, UMAP2, colour = cluster)) +
   labs(title = "Spatial Clusters (UMAP)") + theme_my()
 
 print(g1 + g2)
-dev.off()
+invisible(dev.off())
 
 write.csv(data.frame(spot = names(spot_clusters), cluster = spot_clusters),
           file.path(tab_dir, "spatial_clusters.csv"), row.names = FALSE)
@@ -494,7 +513,7 @@ if (nrow(svg_sig) > 0) {
     show_column_names = FALSE,
     row_names_gp = grid::gpar(fontsize = 8)
   )
-  dev.off()
+  invisible(dev.off())
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -549,7 +568,7 @@ if (n_de > 0) {
     labs(title = "Spatial DE per Cluster", x = "log2FC", y = "-log10(FDR)") +
     theme_my()
   print(g)
-  dev.off()
+  invisible(dev.off())
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -584,7 +603,7 @@ if (n_clusters >= 2) {
     scale_colour_viridis_c(option = "magma") +
     labs(title = "PCA-distance ordering (exploratory)", x = "X", y = "Y") + theme_my() + coord_fixed()
   print(g)
-  dev.off()
+  invisible(dev.off())
   log_msg("PCA-distance ordering computed (exploratory; not pseudotime)")
 } else {
   log_msg("Need >= 2 clusters for the PCA-distance ordering — skipped")
@@ -650,7 +669,7 @@ for (cl in sort(unique(spot_clusters))) {
     }
   }
 }
-dev.off()
+invisible(dev.off())
 log_msg("Composite report saved")
 
 # ── Final summary ──────────────────────────────────────────────────────────

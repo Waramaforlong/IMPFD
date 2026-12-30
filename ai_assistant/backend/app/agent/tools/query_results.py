@@ -40,10 +40,9 @@ def query_results(
         counts), or guidance if no results were found. Never returns the data
         values themselves.
     """
-    import asyncio
-
     from sqlalchemy import select
 
+    from app.agent.tools._run_sync import run_async
     from app.database import async_session_factory
     from app.models import Job, Result
 
@@ -111,4 +110,4 @@ def query_results(
 
             return "\n".join(lines)
 
-    return asyncio.run(_query())
+    return run_async(_query)

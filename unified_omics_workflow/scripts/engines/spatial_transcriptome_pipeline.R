@@ -59,6 +59,8 @@ pal_file <- .pal_candidates[file.exists(.pal_candidates)][1]
 if (!is.na(pal_file)) source(pal_file)
 
 # ── Parse CLI args ──────────────────────────────────────────────────────────
+# 批量运行的包提示与绘图警告不具诊断价值，关闭终端回显；真实错误仍以异常形式中止。
+options(warn = -1)
 args <- commandArgs(trailingOnly = TRUE)
 parse_arg <- function(args, flag, default = NULL) {
   idx <- which(args == flag)
@@ -146,12 +148,17 @@ load_spatial_data <- function(input_dir, tech) {
     mtx_dir <- file.path(input_dir, "filtered_feature_bc_matrix")
     if (file.exists(file.path(mtx_dir, "matrix.mtx.gz"))) {
       log_msg("Loading 10X-format sparse matrix...")
-      counts <- as.matrix(Matrix::readMM(file.path(mtx_dir, "matrix.mtx.gz")))
-      barcodes <- read.csv(file.path(mtx_dir, "barcodes.tsv.gz"), header = FALSE, stringsAsFactors = FALSE)[,1]
-      features <- read.csv(file.path(mtx_dir, "features.tsv.gz"), header = FALSE, stringsAsFactors = FALSE)[,2]
+      # 10X 的 barcodes.tsv.gz / features.tsv.gz 是无表头的制表符分隔文件，
+      # 必须用 read.delim；features 第二列为基因符号（早期版本为单列 ID）。
+      counts <- Matrix::readMM(file.path(mtx_dir, "matrix.mtx.gz"))
+      barcodes <- read.delim(file.path(mtx_dir, "barcodes.tsv.gz"), header = FALSE,
+                             stringsAsFactors = FALSE)[, 1]
+      feat_tab <- read.delim(file.path(mtx_dir, "features.tsv.gz"), header = FALSE,
+                             stringsAsFactors = FALSE)
+      features <- if (ncol(feat_tab) >= 2) feat_tab[, 2] else feat_tab[, 1]
       rownames(counts) <- make.unique(features)
       colnames(counts) <- barcodes
-      counts <- Matrix::Matrix(t(counts), sparse = TRUE)  # genes × spots
+      counts <- Matrix::t(counts)  # genes × spots
     } else {
       stop("No counts.csv or filtered_feature_bc_matrix found in ", input_dir)
     }
@@ -231,7 +238,7 @@ p3 <- ggplot(spot_qc, aes(x = "All spots", y = pct_mito)) +
   geom_violin(fill = pal[3], alpha = 0.6) + geom_boxplot(width = 0.15, fill = "white") +
   labs(title = "Mitochondrial %", y = "% Mito UMIs", x = "") + theme_my()
 print(p1 + p2 + p3)
-dev.off()
+invisible(dev.off())
 log_msg("QC figures saved")
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -264,12 +271,22 @@ log_msg(sprintf("Normalized: %d genes × %d spots", nrow(norm_mat), ncol(norm_ma
 # SCTransform-style variance stabilization (if Seurat available)
 if (requireNamespace("Seurat", quietly = TRUE) && requireNamespace("sctransform", quietly = TRUE)) {
   log_msg("Running SCTransform variance stabilization...")
+  # sctransform 经 future 并行时会导出基因×spot 大矩阵；默认 500 MiB 上限
+  # 在真实数据上必然触发，将上限提高到 4 GiB（实测约 0.7 GiB）。
+  options(future.globals.maxSize = 4096 * 1024^2)
   tryCatch({
     sct_counts <- as.matrix(counts_filt)
     sct_res <- sctransform::vst(sct_counts, return_cell_attr = TRUE,
                                  n_genes = 3000, verbosity = 0)
     norm_mat_sct <- sct_res$y  # Pearson residuals
-    hvgs <- sct_res$genes_log_scale$gene[1:min(3000, nrow(sct_counts))]
+    # 新版 sctransform 把基因级统计放在 gene_attr（旧版为 genes_log_scale），
+    # 按残差方差取 HVG；取不到即抛错，交给下方回退分支。
+    ga <- sct_res$gene_attr
+    hvgs <- if (!is.null(ga) && nrow(ga) > 0 && "variance" %in% colnames(ga)) {
+      g <- rownames(ga)[order(ga$variance, decreasing = TRUE)]
+      head(g[!is.na(g)], min(3000, length(g)))
+    } else character(0)
+    if (length(hvgs) < 2) stop("sctransform returned no gene_attr/variance")
     log_msg(sprintf("SCTransform: %d HVGs selected", length(hvgs)))
 
     # Save SCT results
@@ -277,7 +294,9 @@ if (requireNamespace("Seurat", quietly = TRUE) && requireNamespace("sctransform"
               row.names = FALSE)
   }, error = function(e) {
     log_msg("SCTransform failed, using log-normalized data: ", e$message)
-    hvgs <- head(order(apply(norm_counts, 1, var), decreasing = TRUE), 2000)
+    # 错误处理器是独立函数作用域：<- 出了函数即丢弃，必须 <<- 写回脚本环境；
+    # 且 HVG 需取基因名（rownames），用 order() 的行号索引下游 which 匹配不到。
+    hvgs <<- rownames(norm_counts)[head(order(apply(norm_counts, 1, var), decreasing = TRUE), 2000)]
   })
 } else {
   # Manual HVG selection by variance
@@ -331,7 +350,7 @@ g2 <- ggplot(umap_df, aes(UMAP1, UMAP2)) +
   geom_point(size = 0.8, colour = pal[3], alpha = 0.6) +
   labs(title = "Spatial UMAP") + theme_my()
 print(g1 + g2)
-dev.off()
+invisible(dev.off())
 
 # Save reduced dimensions
 write.csv(cbind(pca_scores[, pc_cols(10), drop = FALSE], umap_coords),
@@ -353,7 +372,7 @@ for (g in top_hvg) {
        pch = 16, cex = 0.8, main = g,
        xlab = "X", ylab = "Y")
 }
-dev.off()
+invisible(dev.off())
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 5: SPATIAL CLUSTERING
@@ -417,7 +436,7 @@ g2 <- ggplot(cluster_df, aes(UMAP1, UMAP2, colour = cluster)) +
   labs(title = "Spatial Clusters (UMAP)") + theme_my()
 
 print(g1 + g2)
-dev.off()
+invisible(dev.off())
 
 write.csv(data.frame(spot = names(spot_clusters), cluster = spot_clusters),
           file.path(tab_dir, "spatial_clusters.csv"), row.names = FALSE)
@@ -428,47 +447,61 @@ write.csv(data.frame(spot = names(spot_clusters), cluster = spot_clusters),
 log_msg("━━━ STEP 6: Spatially Variable Genes ━━━")
 
 # Moran's I test (spatial autocorrelation)
-compute_morans_i <- function(gene_expr, coords) {
+# 空间权重矩阵与期望/方差常数只取决于坐标，与基因无关；原实现把它们放在
+# 逐基因函数内，每算一个基因就重建一次 n×n 稠密距离矩阵与 kNN 邻接矩阵
+# （n≈1 万 spot 时单次分配约 0.8 GB，并对每一行做一次全排序），1000 个基因
+# 会从数秒膨胀到数小时。此处一次性构建稀疏权重矩阵并预计算常数，
+# 每个基因只剩 O(n·k) 的加权求和；统计量与原先逐基因实现完全一致。
+build_spatial_weights <- function(coords, k = 6) {
   n <- nrow(coords)
-  if (n < 4) return(c(I = NA, pvalue = 1))
-
+  if (n < 4) return(NULL)
+  k <- min(k, n - 1)
   dist_mat <- as.matrix(dist(coords))
-  # Binary adjacency: k-nearest neighbors
-  w <- matrix(0, n, n)
-  for (i in 1:n) {
-    neighbors <- order(dist_mat[i, ])[2:min(7, n)]
-    w[i, neighbors] <- 1
-  }
-  w <- (w + t(w)) / 2
-  w <- w / rowSums(w)
+  nn_idx <- t(vapply(seq_len(n), function(i) order(dist_mat[i, ])[2:(k + 1)], integer(k)))
+  rm(dist_mat)
+  w <- Matrix::sparseMatrix(i = rep(seq_len(n), k), j = as.vector(nn_idx),
+                            x = 1, dims = c(n, n))
+  w <- Matrix::drop0(w + Matrix::t(w)) / 2
+  w <- Matrix::Diagonal(x = 1 / Matrix::rowSums(w)) %*% w
+  w
+}
 
-  # Standardized gene expression
+morans_i_constants <- function(w, n) {
+  S0 <- sum(w)
+  ws <- Matrix::drop0(w + Matrix::t(w))
+  S1 <- 0.5 * sum(ws@x^2)
+  S2 <- sum((Matrix::rowSums(w) + Matrix::colSums(w))^2)
+  EI <- -1 / (n - 1)
+  VI <- (n^2 * S1 - n * S2 + 3 * S0^2) / (S0^2 * (n^2 - 1)) - EI^2
+  list(EI = EI, VI = VI)
+}
+
+morans_i_core <- function(gene_expr, w, EI, VI) {
   x <- scale(gene_expr)[, 1]
   x[is.na(x)] <- 0
-
-  # Moran's I
-  x_lag <- w %*% x
+  x_lag <- as.vector(w %*% x)
   I_val <- sum(x * x_lag) / sum(x^2)
 
   # p-value: standard normal approximation of Moran's I (Cliff & Ord 1981).
   # Deterministic — no permutation / RNG, so no seed is required and the
   # statistic is reported honestly (approximation, not an exact permutation test).
-  S0 <- sum(w)
-  S1 <- 0.5 * sum((w + t(w))^2)
-  S2 <- sum((rowSums(w) + colSums(w))^2)
-  EI <- -1 / (n - 1)
-  VI <- (n^2 * S1 - n * S2 + 3 * S0^2) / (S0^2 * (n^2 - 1)) - EI^2
   p_val <- if (is.finite(VI) && VI > 0) 2 * pnorm(-abs((I_val - EI) / sqrt(VI))) else NA_real_
-
-  return(c(I = I_val, pvalue = p_val))
+  c(I = I_val, pvalue = p_val)
 }
 
 log_msg("Computing Moran's I for top 1000 variable genes (p-values: normal approximation, deterministic)...")
 var_genes <- head(hvgs, 1000)
-svg_results <- do.call(rbind, lapply(var_genes, function(g) {
-  res <- compute_morans_i(norm_counts[g, ], coords_filt)
-  data.frame(gene = g, morans_I = res["I"], pvalue = res["pvalue"], stringsAsFactors = FALSE)
-}))
+spatial_w <- build_spatial_weights(coords_filt)
+if (is.null(spatial_w)) {
+  svg_results <- data.frame(gene = var_genes, morans_I = NA_real_, pvalue = 1,
+                            stringsAsFactors = FALSE)
+} else {
+  mi_const <- morans_i_constants(spatial_w, nrow(coords_filt))
+  svg_results <- do.call(rbind, lapply(var_genes, function(g) {
+    res <- morans_i_core(norm_counts[g, ], spatial_w, mi_const$EI, mi_const$VI)
+    data.frame(gene = g, morans_I = res["I"], pvalue = res["pvalue"], stringsAsFactors = FALSE)
+  }))
+}
 
 svg_results$padj <- p.adjust(svg_results$pvalue, method = "BH")
 svg_sig <- svg_results[svg_results$padj < 0.05 & !is.na(svg_results$padj), ]
@@ -484,7 +517,9 @@ if (nrow(svg_sig) > 0) {
   pdf(file.path(fig_dir, "05_Spatial_Variable_Genes.pdf"), width = 16, height =
         max(6, length(top_svg) * 0.8))
   svg_mat <- norm_counts[top_svg, , drop = FALSE]
-  ComplexHeatmap::Heatmap(
+  # ComplexHeatmap 的 Heatmap() 只创建对象、不会自动绘制；对象后面紧跟
+  # dev.off() 时不会被顶层自动打印，PDF 会得到空白页，必须显式 draw()。
+  ht <- ComplexHeatmap::Heatmap(
     t(scale(t(as.matrix(svg_mat)))),
     name = "Z-score",
     col = viridis::viridis(100),
@@ -494,7 +529,8 @@ if (nrow(svg_sig) > 0) {
     show_column_names = FALSE,
     row_names_gp = grid::gpar(fontsize = 8)
   )
-  dev.off()
+  ComplexHeatmap::draw(ht)
+  invisible(dev.off())
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -549,7 +585,7 @@ if (n_de > 0) {
     labs(title = "Spatial DE per Cluster", x = "log2FC", y = "-log10(FDR)") +
     theme_my()
   print(g)
-  dev.off()
+  invisible(dev.off())
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -584,7 +620,7 @@ if (n_clusters >= 2) {
     scale_colour_viridis_c(option = "magma") +
     labs(title = "PCA-distance ordering (exploratory)", x = "X", y = "Y") + theme_my() + coord_fixed()
   print(g)
-  dev.off()
+  invisible(dev.off())
   log_msg("PCA-distance ordering computed (exploratory; not pseudotime)")
 } else {
   log_msg("Need >= 2 clusters for the PCA-distance ordering — skipped")
@@ -650,7 +686,7 @@ for (cl in sort(unique(spot_clusters))) {
     }
   }
 }
-dev.off()
+invisible(dev.off())
 log_msg("Composite report saved")
 
 # ── Final summary ──────────────────────────────────────────────────────────

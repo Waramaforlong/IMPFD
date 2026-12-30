@@ -174,7 +174,8 @@ export default function ChatPage() {
                       }}
                     />
                   ))}
-                </Box>              </Fade>
+                </Box>
+              </Fade>
             </Box>
           )}
         </Box>

@@ -49,8 +49,66 @@ suppressPackageStartupMessages({
   library(patchwork)
   library(ComplexHeatmap)
   library(GenomicRanges)
-  library(rtracklayer)
+  if (requireNamespace("rtracklayer", quietly = TRUE)) library(rtracklayer)
 })
+# 屏蔽第三方包（S4Vectors 等）的过时接口弃用提示，保持运行日志可读；
+# 分析结果与退出状态不受影响，遇到真实错误仍会立即中止。
+options(warn = -1)
+
+# ── GTF/BED 导入兼容层 ──────────────────────────────────────────────────────
+# 打包环境中的 rtracklayer 可能与当前 R 版本不匹配（例如 Bioconductor 3.18
+# 的 1.62.0 在 conda R 4.3 下因系统头文件冲突而编译失败，旧版 1.30.1 则会
+# 拒绝加载）。这里用基础 R + GenomicRanges 实现与 rtracklayer::import 等价
+# 的 GTF/BED 读取，保证注释与 peak 文件在无 rtracklayer 时仍可解析。
+if (!requireNamespace("rtracklayer", quietly = TRUE)) {
+  message("rtracklayer unavailable — using built-in GTF/BED parser")
+  .parse_gtf_attrs <- function(x, key) {
+    out <- rep(NA_character_, length(x))
+    m <- regexpr(sprintf('%s "([^"]*)"', key), x)
+    ok <- m > 0
+    if (any(ok)) {
+      out[ok] <- sub(sprintf('^%s "(.*)"$', key), "\\1", regmatches(x[ok], m))
+    }
+    out
+  }
+  import <- function(file, format = NULL) {
+    if (is.null(format)) {
+      ext <- tolower(tools::file_ext(file))
+      format <- if (ext == "bed") "BED" else "GTF"
+    }
+    if (toupper(format) == "BED") {
+      bed <- utils::read.delim(file, header = FALSE, comment.char = "#",
+                               stringsAsFactors = FALSE, quote = "")
+      if (ncol(bed) < 3) stop("BED 文件列数不足: ", file)
+      gr <- GRanges(
+        seqnames = bed[[1]],
+        ranges   = IRanges(as.integer(bed[[2]]) + 1L, as.integer(bed[[3]])),
+        strand   = "*"
+      )
+      mcols(gr)$name  <- if (ncol(bed) >= 4) bed[[4]] else
+        paste0("peak_", seq_len(nrow(bed)))
+      mcols(gr)$score <- if (ncol(bed) >= 5) suppressWarnings(as.numeric(bed[[5]])) else NA_real_
+      return(gr)
+    }
+    lines <- readLines(file, warn = FALSE)
+    lines <- lines[nzchar(lines) & !startsWith(lines, "#")]
+    if (!length(lines)) return(GRanges())
+    fld <- strsplit(lines, "\t", fixed = TRUE)
+    fld <- fld[lengths(fld) >= 9]
+    col <- function(i) vapply(fld, `[`, "", i)
+    strand <- col(7)
+    strand[!strand %in% c("+", "-", "*")] <- "*"
+    GRanges(
+      seqnames = col(1),
+      ranges   = IRanges(as.integer(col(4)), as.integer(col(5))),
+      strand   = strand,
+      type          = col(3),
+      gene_id       = .parse_gtf_attrs(col(9), "gene_id"),
+      gene_name     = .parse_gtf_attrs(col(9), "gene_name"),
+      transcript_id = .parse_gtf_attrs(col(9), "transcript_id")
+    )
+  }
+}
 
 # ── Source palettes ─────────────────────────────────────────────────────────
 SCRIPT_DIR <- dirname(normalizePath(sub("--file=", "", grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE))))
@@ -220,10 +278,13 @@ if (file.exists(counts_file)) {
 log_msg(sprintf("Final data: %d peaks, %d samples", nrow(peak_counts), ncol(peak_counts)))
 
 # Sample metadata
+reps <- rep(NA_real_, ncol(peak_counts))
+rep_match <- grepl("_\\d+$", colnames(peak_counts))
+reps[rep_match] <- as.numeric(sub(".*_(\\d+)$", "\\1", colnames(peak_counts)[rep_match]))
 sample_meta <- data.frame(
   sample = colnames(peak_counts),
   condition = ifelse(grepl("^IP", colnames(peak_counts)), "IP", "Input"),
-  replicate = as.numeric(gsub(".*_(\\d+)$", "\\1", colnames(peak_counts))),
+  replicate = reps,
   stringsAsFactors = FALSE
 )
 write.csv(sample_meta, file.path(tab_dir, "sample_metadata.csv"), row.names = FALSE)
@@ -238,7 +299,7 @@ plot(sort(peak_widths), 1:length(peak_widths) / length(peak_widths),
      type = "l", lwd = 2, col = pal[3],
      main = "Peak Width CDF", xlab = "Width (bp)", ylab = "Cumulative fraction")
 abline(v = c(50, 100, 200), lty = 2, col = "grey60")
-dev.off()
+invisible(dev.off())
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 2: PEAK ANNOTATION
@@ -312,7 +373,7 @@ if (GTF_FILE != "" && file.exists(GTF_FILE)) {
   pdf(file.path(fig_dir, "02_Peak_Annotation_Features.pdf"), width = 8, height = 6)
   pie(feature_counts, labels = paste0(names(feature_counts), " (", feature_counts, ")"),
       col = pal[1:length(feature_counts)], border = "white", main = "Peak Genomic Distribution")
-  dev.off()
+  invisible(dev.off())
 } else {
   log_msg("No GTF provided — skipping detailed annotation")
   peak_anno <- data.frame(
@@ -386,8 +447,10 @@ write.csv(dm_results, file.path(tab_dir, "differential_methylation.csv"), row.na
 
 # Volcano plot
 pdf(file.path(fig_dir, "03_Differential_Methylation_Volcano.pdf"), width = 8, height = 7)
-volcano_df <- dm_results
-volcano_df$category <- "NS"
+# 逐峰检验在样本无重复/方差为零时给出 NA 的 FDR，先剔除不可绘制点，
+# 避免 ggplot 对整表输出 "Removed N rows containing missing values" 警告。
+volcano_df <- dm_results[is.finite(dm_results$log2FC) & is.finite(dm_results$padj), , drop = FALSE]
+volcano_df$category <- rep("NS", nrow(volcano_df))
 volcano_df$category[volcano_df$significant & volcano_df$log2FC > 0] <- "Hyper"
 volcano_df$category[volcano_df$significant & volcano_df$log2FC < 0] <- "Hypo"
 
@@ -401,7 +464,7 @@ g <- ggplot(volcano_df, aes(log2FC, -log10(padj + 1e-300), colour = category)) +
        subtitle = sprintf("%d hyper, %d hypo-methylated peaks", n_hyper, n_hypo)) +
   theme_my()
 print(g)
-dev.off()
+invisible(dev.off())
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 4: MOTIF ANALYSIS (DRACH / modification-specific)
@@ -483,7 +546,7 @@ g <- ggplot(motif_data, aes(x = reorder(label, -length), y = length, fill = labe
        x = "", y = "Motif Length (bp)") +
   theme_my() + theme(legend.position = "none", axis.text.x = element_text(angle = 30, hjust = 1))
 print(g)
-dev.off()
+invisible(dev.off())
 
 write.csv(motif_enrichment, file.path(tab_dir, "motif_analysis.csv"), row.names = FALSE)
 log_msg("Motif analysis complete")
@@ -576,7 +639,7 @@ if (nrow(hyper_peaks) > 0 && "gene" %in% names(hyper_peaks)) {
                x = "-log10(FDR)", y = "") +
           theme_my()
         print(g)
-        dev.off()
+        invisible(dev.off())
       }
     }
   } else {
@@ -606,7 +669,7 @@ if (exists("peak_anno") && "feature" %in% names(peak_anno)) {
     geom_text(aes(label = Count), vjust = -0.5) +
     theme_my() + theme(legend.position = "none")
   print(g)
-  dev.off()
+  invisible(dev.off())
 
   # Save
   write.csv(feature_dist, file.path(tab_dir, "modification_distribution.csv"), row.names = FALSE)
@@ -665,7 +728,7 @@ if (nrow(hyper_peaks) > 0 && exists("gtf_gr")) {
       row_title = paste(n_top, "genes"),
       use_raster = TRUE
     ))
-    dev.off()
+    invisible(dev.off())
   }
 } else if (nrow(hyper_peaks) > 0) {
   log_msg("skipped: metagene requires --gtf gene models plus called peak ranges")
@@ -720,7 +783,7 @@ if (length(mod_gr) >= 2) {
          x = "", y = "", fill = "Overlapping\nsites") +
     theme_my() + theme(axis.text.x = element_text(angle = 45, hjust = 1))
   print(g)
-  dev.off()
+  invisible(dev.off())
 
   write.csv(as.data.frame(crosstalk_mat), file.path(tab_dir, "modification_crosstalk.csv"))
 } else {
@@ -792,7 +855,7 @@ if (!is.null(reg_expr)) {
     row_names_gp = grid::gpar(fontsize = 7),
     use_raster = TRUE
   ))
-  dev.off()
+  invisible(dev.off())
 
   write.csv(data.frame(gene = rownames(reg_expr),
                        class = reg_anno[rownames(reg_expr), "Class"],
@@ -852,11 +915,11 @@ for (cls in names(regulators)) {
                   gp = grid::gpar(fontsize = 8, col = "grey50"))
 }
 
-dev.off()
+invisible(dev.off())
 log_msg("Composite report saved")
 
 # ── Final summary ──────────────────────────────────────────────────────────
-cat(sprintf("
+summary_txt <- sprintf("
 ═══ EPITRANSCRIPTOMICS PIPELINE COMPLETE ═══
   Modification         : %s
   Peaks analyzed       : %d
@@ -865,8 +928,8 @@ cat(sprintf("
   Output directory     : %s
 ══════════════════════════════════════════════
 ", MODIFICATION, nrow(dm_results), n_sig, n_hyper, n_hypo,
-paste(motifs, collapse=", "), OUTPUT_DIR),
-file = log_con, append = TRUE)
-
+paste(motifs, collapse=", "), OUTPUT_DIR)
+# 终端与日志文件各写一份；日志连接关闭后不能再调用 log_msg（否则报 invalid connection）。
+cat(summary_txt)
+cat(summary_txt, file = log_con, append = TRUE)
 close(log_con)
-log_msg("Pipeline finished successfully!")

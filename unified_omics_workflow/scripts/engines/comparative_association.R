@@ -476,11 +476,12 @@ if (MODE == "cross-species") {
     } else {
       write.csv(as.data.frame(pw_mat), file.path(tab_dir, "A8_pathway_conservation.csv"))
       pdf(file.path(fig_dir, "A8_Pathway_Conservation.pdf"), width = 12, height = 8)
-      ComplexHeatmap::Heatmap(pw_mat, name = "Detected frac",
+      # Heatmap() 只创建对象不绘制，后接 dev.off() 时须显式 draw()，否则 PDF 为空白页
+      print(ComplexHeatmap::Heatmap(pw_mat, name = "Detected frac",
         col = circlize::colorRamp2(c(0, 0.5, 1), c(pal[6], "white", pal[1])),
         cluster_rows = TRUE, cluster_columns = TRUE,
         column_title = "Pathway Gene Detection Across Species (real)",
-        cell_fun = function(j, i, x, y, w, h, fill) grid::grid.text(sprintf("%.2f", pw_mat[i,j]), x, y, gp = grid::gpar(fontsize = 9)))
+        cell_fun = function(j, i, x, y, w, h, fill) grid::grid.text(sprintf("%.2f", pw_mat[i,j]), x, y, gp = grid::gpar(fontsize = 9))))
       dev.off()
     }
   }
@@ -698,11 +699,12 @@ if (MODE == "cross-condition") {
                          padj_BH = cond_p),
               file.path(tab_dir, "B3_condition_correlation_padj.csv"), row.names = FALSE)
     pdf(file.path(fig_dir, "B3_Condition_Correlation.pdf"), width = 10, height = 8)
-    ComplexHeatmap::Heatmap(cond_cor, name = "Pearson r",
+    # 同 A8：Heatmap 对象须显式 print/draw 才会写入当前图形设备
+    print(ComplexHeatmap::Heatmap(cond_cor, name = "Pearson r",
       col = circlize::colorRamp2(c(-1, 0, 1), c(pal[6], "white", pal[1])),
       cluster_rows = TRUE, cluster_columns = TRUE,
       column_title = "Cross-Condition Correlation of Per-Feature Means (real)",
-      cell_fun = function(j, i, x, y, w, h, fill) grid::grid.text(sprintf("%.2f", cond_cor[i,j]), x, y, gp = grid::gpar(fontsize = 10)))
+      cell_fun = function(j, i, x, y, w, h, fill) grid::grid.text(sprintf("%.2f", cond_cor[i,j]), x, y, gp = grid::gpar(fontsize = 10))))
     dev.off()
   }
 
