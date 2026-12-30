@@ -13,6 +13,91 @@ Automated single-entrypoint pipeline integrating transcriptome, metabolome, prot
 
 Copyright (c) 2026 Waramaforlong. See `AUTHORS`.
 
+## Functional Modules (16)
+
+| # | Module | Summary |
+|---|--------|---------|
+| 1 | Developmental Transcriptome | 22-step automated pipeline: QC → HISAT2 alignment → featureCounts → DESeq2 → EggNOG annotation → 8 ML models → WGCNA → rMATS alternative splicing → RNA editing → ceRNA network → Sankey, in basic and family-aware modes |
+| 2 | Developmental Metabolome | Auto-detects mzML/wiff raw files, MS-DIAL tables or pre-computed matrices; feature detection, identification, normalization, PCA, OPLS-DA, differential metabolites, enrichment and ML |
+| 3 | Proteomics | 13-step R pipeline: loading (MaxQuant / FragPipe / DIA-NN), QC, normalization, differential analysis, functional enrichment, PPI, domains, localization, PTM and ML classification |
+| 4 | Spatial Transcriptomics | 10-step R pipeline: QC, normalization, dimensionality reduction, spatial clustering, spatially variable genes (Moran's I), spatial DE and domain annotation (10X Visium / Stereo-seq) |
+| 5 | Epitranscriptomics | 9-step R pipeline: peak annotation, differential methylation, motif analysis, enrichment, modification distribution, modification crosstalk and regulator analysis (m6A / m5C / hm5C / Ψ) |
+| 6 | Two-Omics Integration | O2PLS, Pearson correlation heatmap, nine-quadrant plot, WGCNA module–metabolite association and composite summary figure |
+| 7 | 3D Multi-Omics Integration | Transcriptome × metabolome × proteome: multi-block PCA, three-way O2PLS, 3D correlation tensor and time-lag cross-omics analysis |
+| 8 | Comparative Transcriptome | Cross-species comparative genomics orchestration: reciprocal-best-hit orthology, phylogenetics, synteny and structural variation |
+| 9 | Comparative Metabolome | Union / intersection / ref-guided feature merging, PQN normalization, chemical diversity comparison (10 analysis units) |
+| 10 | Comparative Integration | Per-group O2PLS and loading comparison, nine-quadrant comparison, WGCNA module preservation, conserved association pairs and phylogeny-aware correlation |
+| 11 | Comparative Association | Cross-species (A1–A6) and cross-condition (B1–B9) comparative association networks |
+| 12 | Gene Family Dissection | Three-level clustering (superfamily / subfamily / fine family) and classification of 15 functional gene families (CAZymes, proteases, TFs, transporters, kinases, CYP450, BGCs, HSPs, mating, ubiquitin, epigenetic, RasGTPase, ROS, autophagy, terpene) |
+| 13 | Deep-Learning Developmental Analysis | Pathway graph network analysis (pathway GNN) and pathway storyteller interpretation |
+| 14 | Knowledge Graph Builder | UniProt / EuropePMC collection, LLM literature extraction and SQLite knowledge-graph construction |
+| 15 | Virtual Cell Knockout Simulation | Literature co-occurrence network propagation and heuristic severity scoring (qualitative predictions only) |
+| 16 | AI Assistant Web UI | Natural-language task submission, status queries and result browsing (FastAPI + React 18, Celery + Redis, Ollama LLM) |
+
+## Screenshots — 运行截图
+
+Screenshots below are taken from actual server runs of IMPFD V1.0. They show the
+command-line entrypoint, the AI assistant web UI and representative outputs of the
+analysis modules.
+
+### Command-line entrypoint
+
+![命令行运行两组学整合分析](docs/screenshots/01-cli-integration-run.png)
+
+*图 1 — `run_workflow.sh` integration run: metabolome format auto-detection (MATRIX, 4496 features × 25 samples) and integration dispatch.*
+
+![命令行运行完成](docs/screenshots/02-cli-workflow-complete.png)
+
+*图 2 — Run completed: `WORKFLOW COMPLETE` followed by the list of all result files.*
+
+### AI Assistant Web UI
+
+![AI 对话页](docs/screenshots/03-ai-chat.png)
+
+*图 3 — Chat page (welcome): central input box and four quick-prompt buttons.*
+
+![任务仪表板](docs/screenshots/04-dashboard.png)
+
+*图 4 — Dashboard: task statistics cards, task list and "查看结果" (view results) buttons.*
+
+![结果浏览](docs/screenshots/05-results-list.png)
+
+*图 5 — Results page: recent task list, click to enter without copying a task ID.*
+
+![PDF 内嵌预览](docs/screenshots/06-results-pdf-preview.png)
+
+*图 6 — Results page: PDF figures shown in the inline viewer.*
+
+![设置页](docs/screenshots/07-settings.png)
+
+*图 7 — Settings: Ollama service status, installed models and current model selection.*
+
+### Representative module outputs
+
+| | |
+|---|---|
+| ![转录组差异基因数量](docs/screenshots/08-transcriptome-deg-counts.png)<br>*Transcriptome — DEG counts per comparison* | ![转录组火山图](docs/screenshots/09-transcriptome-volcano.png)<br>*Transcriptome — differential expression volcano plot* |
+| ![WGCNA 模块-性状关联](docs/screenshots/10-transcriptome-wgcna-module-trait.png)<br>*Transcriptome — WGCNA module–trait heatmap* | ![Sankey 图](docs/screenshots/11-transcriptome-sankey.png)<br>*Transcriptome — functional flow Sankey diagram* |
+| ![OPLS-DA 得分图](docs/screenshots/12-metabolome-oplsda-scores.png)<br>*Metabolome — OPLS-DA score plot* | ![代谢物火山图](docs/screenshots/13-metabolome-volcano.png)<br>*Metabolome — differential metabolite volcano plot* |
+| ![蛋白质组火山图与 MA 图](docs/screenshots/14-proteome-volcano-ma.png)<br>*Proteomics — volcano and MA plots* | ![空间聚类](docs/screenshots/15-spatial-clustering.png)<br>*Spatial transcriptomics — spatial clustering* |
+| ![O2PLS 得分图](docs/screenshots/16-integration-o2pls-scores.png)<br>*Integration — O2PLS score plot* | ![九象限图](docs/screenshots/17-integration-nine-quadrant.png)<br>*Integration — nine-quadrant plot* |
+| ![复合综合展示图](docs/screenshots/18-integration-composite.png)<br>*Integration — composite summary figure* | ![系统发育树](docs/screenshots/19-comparative-phylogeny.png)<br>*Comparative genomics — phylogenetic tree* |
+| ![共线性图](docs/screenshots/20-comparative-synteny.png)<br>*Comparative genomics — macro-synteny plot* | ![通路活性热图](docs/screenshots/21-deeplearning-pathway-heatmap.png)<br>*Deep-learning developmental analysis — pathway × stage activity heatmap* |
+| ![知识图谱统计](docs/screenshots/22-knowledge-graph-stats.png)<br>*Knowledge graph — node type distribution* | |
+
+## Runtime Environment — 运行环境
+
+| Item | Development environment | Recommended (run) |
+|------|-------------------------|-------------------|
+| CPU | Intel Xeon E5-2699 v4 | 8 cores or more (16 recommended) |
+| Memory | 503 GB | 32 GB or more |
+| GPU | Matrox G200eR2 | Not required (all computation is CPU-based) |
+| Storage | — | ≥ 200 GB free (raw data + intermediates) |
+
+- **OS**: Linux (developed and verified on Ubuntu 22.04 LTS; compatible with CentOS 7+ / Rocky Linux 9+)
+- **Runtime**: Python 3.9+ (verified with 3.12), R 4.2+ (verified with R 4.3.3), Docker ≥ 20.10, Ollama (local LLM), Node.js 18+, Conda
+- **Bioinformatics tools**: HISAT2, featureCounts, FastQC, samtools, MAFFT, IQ-TREE, rMATS, MS-DIAL exports or mzML raw files, and the analysis conda environment shipped with the software (all R packages pre-installed)
+
 ## Project Structure
 
 ```
@@ -31,7 +116,9 @@ Copyright (c) 2026 Waramaforlong. See `AUTHORS`.
 │   ├── config/                 # Configuration files
 │   ├── scripts/engines/        # Domain-specific analysis engines
 │   └── ai_assistant/           # AI-powered web assistant (FastAPI + React + nginx)
-└── fungal_digital_cell/        # Fungal digital cell modelling — SIMULATION ONLY
+├── ai_assistant/               # AI assistant (backend / frontend / nginx, docker-compose)
+├── fungal_digital_cell/        # Fungal digital cell modelling — SIMULATION ONLY
+└── docs/screenshots/           # Running screenshots referenced from this README
 ```
 
 No file-size or line-count figures are quoted here on purpose: scripts are being
@@ -182,16 +269,20 @@ Ollama instance. Experimental.
 ### Extended Modules
 - Spatial Transcriptomics (10X Visium / Stereo-seq)
 - Epitranscriptomics (MeRIP-seq / m6A-seq)
-- Comparative Genomics (orthology · phylogenetics · synteny)
+- Comparative Transcriptome — orthology · phylogenetics · synteny
+- Comparative Metabolome · Comparative Integration · Comparative Association
+- Gene Family Dissection (15 gene families)
+- Deep-Learning Developmental Analysis (pathway GNN)
 - Proteomics (MaxQuant / DIA-NN / PTM analysis)
 - 3D Multi-Omics Integration (time-series × three omics)
+- Knowledge Graph Builder · Virtual Cell Knockout Simulation
 
 Each extended engine requires its own real input files and exits with an error
 if they are missing.
 
 ## Tech Stack
 
-Python · R · Bash · FastAPI · React · TypeScript · LangChain · Ollama
+Python · R · Bash · FastAPI · React · TypeScript · LangChain · Ollama · Celery · Redis · SQLite
 
 ## Color Palettes
 
